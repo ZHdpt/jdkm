@@ -1,0 +1,3 @@
+# The standalone CLI must start on clean desktops without a VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -90,6 +90,12 @@ try {
     }
     $reported = & $release --version
     if ($LASTEXITCODE -or $reported -cne "jdkm $version") { throw 'Binary and manifest versions differ' }
+    # A developer desktop commonly supplies these DLLs. A clean guest did
+    # not. Import names are NUL-terminated ASCII in the Windows image.
+    $image = [Text.Encoding]::ASCII.GetString([File]::ReadAllBytes($release))
+    if ($image -match '(?i)(vcruntime|msvcp|concrt)14[0-9](?:_[0-9]+)?d?\.dll\x00') {
+        throw 'The standalone executable requires the VC++ redistributable. Check the MSVC crt-static build flags.'
+    }
 
     $out = Join-Path $root "target/package/$stem"
     [void][Directory]::CreateDirectory($out)
