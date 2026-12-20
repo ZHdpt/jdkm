@@ -6,6 +6,9 @@ use crate::inventory::Jdk;
 use crate::{Diagnostic, Snapshot, paths::same_path, policy};
 use serde::Serialize;
 use std::collections::BTreeSet;
+mod prepare;
+pub use prepare::prepare;
+type Scope = (BTreeSet<Key>, BTreeSet<String>);
 
 #[derive(Debug)]
 pub enum Intent {
@@ -167,6 +170,9 @@ impl Action {
 
 #[derive(Default, Debug, Serialize)]
 pub struct Plan {
+    /// Internal execution evidence from this very plan. Apply must recompute it.
+    #[serde(skip)]
+    pub successor: Option<Key>,
     pub offers: Vec<Evidence>,
     pub actions: Vec<Action>,
     pub warnings: Vec<Diagnostic>,
@@ -222,23 +228,14 @@ pub struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// Reuse the preview's feature policy after checking its blockers. A seed
-    /// adopted or installed in this invocation cannot also advance the track.
-    pub fn feature(&self) -> Result<Option<Key>, String> {
-        let Some(active) = self.enrolled else {
-            return Ok(None);
-        };
-        let mut plan = Plan::default();
-        let target = self.feature_target(&mut plan);
-        if let Some(reason) = plan.blockers.into_iter().next() {
-            return Err(reason);
-        }
-        Ok(target
-            .filter(|(n, _)| *n > active.major)
-            .map(|(n, _)| Key::new(n, &active.vendor)))
+    pub fn preview(&self, intent: &Intent) -> Plan {
+        self.evaluate(
+            intent,
+            &intent.queries(self.config, self.snapshot, self.enrolled),
+        )
     }
 
-    pub fn preview(&self, intent: &Intent) -> Plan {
+    fn evaluate(&self, intent: &Intent, scope: &Scope) -> Plan {
         let mut p = Plan::default();
         if let Err(reason) = intent.validate(self.config) {
             p.blockers.push(reason);
@@ -288,7 +285,7 @@ impl Planner<'_> {
                 ..
             }
         );
-        let (keys, discover) = intent.queries(self.config, self.snapshot, self.enrolled);
+        let (keys, discover) = scope;
         let relevant = |k: &Key| keys.contains(k) || discover.contains(&k.vendor);
         for (k, e) in &self.catalog.entries {
             if !relevant(k) || self.catalog.get(k, self.now).is_err() {
@@ -645,6 +642,11 @@ impl Planner<'_> {
     fn maintain(&self, p: &mut Plan) {
         let policy = &self.config.policy;
         let feature = self.feature_target(p);
+        if let (Some(active), Some((n, _))) = (self.enrolled, feature)
+            && n > active.major
+        {
+            p.successor = Some(Key::new(n, &active.vendor));
+        }
         for &n in &policy.ensure_lts {
             if !feature.is_some_and(|(m, _)| m == n) {
                 self.ensure(p, n, None, true, "policy.ensure_lts");

@@ -37,9 +37,8 @@ fn fresh_and_reenabled_tasks_never_grant_implicit_full_maintenance() {
     let first = fixture(&exe, "full", "", A).unwrap();
     let patch = fixture(&exe, "patch", "", B).unwrap();
     let c = Config::default();
-    assert_eq!(effective_mode(&patch, &c, b"").unwrap(), "patch");
     assert!(check_run(&patch, SID, &c, &exe, b"", A).is_err());
-    assert!(check_run(&patch, SID, &c, &exe, b"", B).is_ok());
+    assert_eq!(check_run(&patch, SID, &c, &exe, b"", B), Ok(Scope::Patch));
     assert!(inspect(&patch, &xml(&first).unwrap()).is_err());
     assert!(fixture(&exe, "full", "automation.enabled=false", B).is_err());
     assert!(fixture(&exe, "upgrade", "", B).is_err());
@@ -94,17 +93,64 @@ fn application_and_profile_changes_invalidate_the_generation() {
 fn simulated_authority_never_exceeds_either_limit() {
     let temp = tempfile::tempdir().unwrap();
     let exe = exe(temp.path());
-    for (n, enrolled) in MODES.iter().enumerate() {
-        for (i, configured) in MODES.iter().enumerate() {
+    let modes = ["check", "patch", "maintain", "full"];
+    for (n, enrolled) in modes.iter().enumerate() {
+        for (i, configured) in modes.iter().enumerate() {
             let profile = format!("[automation]\nenabled=true\nmode='{configured}'");
             let c = Config::parse(&profile).unwrap();
             let e = fixture(&exe, enrolled, &profile, A).unwrap();
+            let scope = check_run(&e, SID, &c, &exe, profile.as_bytes(), A).unwrap();
+            assert_eq!(scope.as_str(), modes[i.min(n)]);
+            assert_eq!(serde_json::to_value(&e).unwrap()["mode"], scope.as_str());
             assert_eq!(
-                effective_mode(&e, &c, profile.as_bytes()).unwrap(),
-                MODES[i.min(n)]
+                matches!(scope.intent(), Intent::Update),
+                scope == Scope::Patch
+            );
+            assert_eq!(
+                matches!(scope.retirement(&c), Retirement::Full),
+                i == 3 && n == 3
             );
         }
     }
+}
+
+#[test]
+fn a_recorded_mode_above_the_profile_limit_invalidates_the_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = exe(temp.path());
+    let raw = "automation.mode='patch'";
+    let c = Config::parse(raw).unwrap();
+    let mut e = fixture(&exe, "full", raw, A).unwrap();
+    assert_eq!(e.mode, "patch");
+    e.mode = "full".into();
+    let reason = check_run(&e, SID, &c, &exe, raw.as_bytes(), A).unwrap_err();
+    assert!(reason.contains("authorized mode changed"));
+}
+
+#[test]
+fn authorization_reloads_the_published_generation_before_live_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = exe(temp.path());
+    let store = Store {
+        machine: temp.path().join("machine"),
+        user: temp.path().join("user"),
+        sid: SID.into(),
+    };
+    let e = fixture(&exe, "full", "", A).unwrap();
+    let replacement = fixture(&exe, "patch", "", B).unwrap();
+    let c = Config::default();
+    let refused = || {
+        let reason = authorize(&store, &e, &c, b"", A).unwrap_err();
+        assert!(reason.contains("replaced or revoked"));
+    };
+    refused();
+    let writer = store.lock().unwrap();
+    writer.set_enrollment(Some(&e)).unwrap();
+    assert_eq!(store.enrollment().unwrap(), Some(e.clone()));
+    writer.set_enrollment(Some(&replacement)).unwrap();
+    refused();
+    writer.set_enrollment(None).unwrap();
+    refused();
 }
 
 #[test]

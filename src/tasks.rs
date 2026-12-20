@@ -6,9 +6,15 @@
 //! and an explicit enabled=false prevents scheduling. No TOML is written here.
 //!
 //! Under the writer lock, revoke the old grant before unregistering it. Publish
-//! a new grant only after registration succeeds. Re-read the published grant
-//! and profile, then call authorize before each unattended mutation.
-use crate::{config::Config, paths::same_path, store::fingerprint};
+//! a new grant only after verifying registration. Call authorize with fresh
+//! profile bytes before each unattended mutation. It reloads the protected grant.
+use crate::{
+    config::Config,
+    packages::Retirement,
+    paths::same_path,
+    plan::Intent,
+    store::{Store, fingerprint},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -42,18 +48,54 @@ pub struct Enrollment {
     profile_hash: String,
 }
 
-const MODES: [&str; 4] = ["check", "patch", "maintain", "full"];
+/// Ordered from least to most authority. An explicit profile limit can only
+/// narrow the requested scope when creating an enrollment.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
+pub enum Scope {
+    Check,
+    Patch,
+    Maintain,
+    Full,
+}
 
-fn level(mode: &str) -> Checked<usize> {
-    MODES
-        .iter()
-        .position(|m| *m == mode)
-        .ok_or_else(|| "Unsupported schedule mode".into())
+impl Scope {
+    pub const ALL: [Self; 4] = [Self::Check, Self::Patch, Self::Maintain, Self::Full];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Patch => "patch",
+            Self::Maintain => "maintain",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn parse(mode: &str) -> Checked<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|scope| scope.as_str() == mode)
+            .ok_or_else(|| "Unsupported schedule mode".into())
+    }
+
+    pub fn intent(self) -> Intent {
+        match self {
+            Self::Patch => Intent::Update,
+            Self::Check | Self::Maintain | Self::Full => Intent::Maintain,
+        }
+    }
+
+    pub fn retirement(self, profile: &Config) -> Retirement<'static> {
+        if self == Self::Full && profile.policy.retirement == "explicit" {
+            Retirement::Full
+        } else {
+            Retirement::Disabled
+        }
+    }
 }
 
 // Distinguish an absent automation policy from an explicit opt-out. The CLI
 // can enable an absent policy, but can never override restrictive file settings.
-fn approved(mode: &str, config: &Config, profile: &[u8]) -> Checked<String> {
+fn approved(mode: &str, config: &Config, profile: &[u8]) -> Checked<Scope> {
     let text = std::str::from_utf8(profile).map_err(|_| "Invalid UTF-8 machine profile")?;
     let actual = Config::parse(text)?;
     if actual != *config {
@@ -65,11 +107,11 @@ fn approved(mode: &str, config: &Config, profile: &[u8]) -> Checked<String> {
     if automation.and_then(|a| a.get("enabled")).is_some() && !config.automation.enabled {
         return Err("Scheduling is disabled in the machine profile".into());
     }
-    let mut ceiling = level(mode)?;
+    let mut ceiling = Scope::parse(mode)?;
     if automation.and_then(|a| a.get("mode")).is_some() {
-        ceiling = ceiling.min(level(&config.automation.mode)?);
+        ceiling = ceiling.min(Scope::parse(&config.automation.mode)?);
     }
-    Ok(MODES[ceiling].into())
+    Ok(ceiling)
 }
 
 fn task_name(nonce: &str) -> String {
@@ -83,7 +125,7 @@ fn identity(e: &Enrollment) -> Checked<()> {
     {
         return Err("Invalid schedule identity".into());
     }
-    level(&e.mode)?;
+    Scope::parse(&e.mode)?;
     // The actual identity is additionally checked against the OS. Never
     // accept LocalSystem, LocalService, NetworkService or a service SID.
     if !(e.sid.starts_with("S-1-5-21-") || e.sid.starts_with("S-1-12-1-"))
@@ -132,7 +174,7 @@ fn bind(
         name: task_name(&nonce),
         nonce,
         sid: sid.into(),
-        mode: approved(mode, c, profile)?,
+        mode: approved(mode, c, profile)?.as_str().into(),
         exe: exe.to_owned(),
         exe_hash: binary(exe)?,
         profile_hash: fingerprint(profile)?,
@@ -153,7 +195,7 @@ fn check_run(
     exe: &Path,
     profile: &[u8],
     nonce: &str,
-) -> Checked<()> {
+) -> Checked<Scope> {
     identity(e)?;
     if e.nonce != nonce || e.sid != sid {
         return Err("The queued schedule or account is no longer authorized".into());
@@ -161,13 +203,6 @@ fn check_run(
     if !same_path(&e.exe, exe) || binary(exe)? != e.exe_hash {
         return Err("The scheduled executable changed. Re-enroll after review.".into());
     }
-    effective_mode(e, c, profile)?;
-    Ok(())
-}
-
-/// A profile edit invalidates the recorded grant. Both unattended execution
-/// and status use this check so an edited profile cannot silently raise a cap.
-pub fn effective_mode(e: &Enrollment, c: &Config, profile: &[u8]) -> Checked<String> {
     let mode = approved(&e.mode, c, profile)?;
     if fingerprint(profile)? != e.profile_hash
         || c.schedule.frequency != e.frequency
@@ -177,27 +212,61 @@ pub fn effective_mode(e: &Enrollment, c: &Config, profile: &[u8]) -> Checked<Str
     {
         return Err("The machine profile changed. Review and re-enable scheduling.".into());
     }
+    if mode.as_str() != e.mode {
+        return Err("The authorized mode changed. Review and re-enable scheduling.".into());
+    }
     Ok(mode)
 }
 
 #[cfg(windows)]
 pub use windows::{enroll, next_run, register, registered, unregister};
 
-pub fn authorize(
+pub fn unchanged(store: &Store, expected: Option<&Enrollment>) -> Checked<()> {
+    if store.enrollment()?.as_ref() != expected {
+        return Err("This schedule was replaced or revoked. Review schedule status.".into());
+    }
+    Ok(())
+}
+
+fn verify(
     e: &Enrollment,
     sid: &str,
     c: &Config,
-    exe: &Path,
     profile_bytes: &[u8],
     nonce: &str,
-) -> Checked<()> {
-    check_run(e, sid, c, exe, profile_bytes, nonce)?;
+) -> Checked<Scope> {
+    let exe = std::env::current_exe().map_err(|_| "Cannot locate jdkm.exe")?;
+    let scope = check_run(e, sid, c, &exe, profile_bytes, nonce)?;
     #[cfg(windows)]
     windows::caller(e)?;
     if !registered(e)? {
         return Err("The scheduled task is disabled, missing or changed".into());
     }
-    Ok(())
+    Ok(scope)
+}
+
+/// A new task must match its proposed enrollment before publication.
+/// This check alone cannot authorize a scheduled run.
+pub fn verify_registration(
+    e: &Enrollment,
+    sid: &str,
+    c: &Config,
+    profile_bytes: &[u8],
+) -> Checked<()> {
+    verify(e, sid, c, profile_bytes, &e.nonce).map(|_| ())
+}
+
+/// Validate the exact published generation as well as its live Windows task.
+/// Recheck on acquiring the writer lock and before each mutation.
+pub fn authorize(
+    store: &Store,
+    e: &Enrollment,
+    c: &Config,
+    profile_bytes: &[u8],
+    nonce: &str,
+) -> Checked<Scope> {
+    unchanged(store, Some(e))?;
+    verify(e, &store.sid, c, profile_bytes, nonce)
 }
 
 #[cfg(not(windows))]

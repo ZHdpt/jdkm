@@ -6,23 +6,24 @@ use super::{
 };
 use crate::{header, profile_bytes};
 use serde_json::{Value, json};
+#[cfg(test)]
+use zhdpt_jdkm::packages::Retirement;
 use zhdpt_jdkm::{
     Diagnostic,
-    catalog::Catalog,
     config::Config,
-    history, host,
+    host,
     ownership::{self, Records},
-    packages::{self, Authority, Checked, Report, Retirement},
-    plan::{Intent, Plan, Planner},
+    packages::{self, Authority, Checked, Report},
+    plan::{Intent, Plan},
     store::Writer,
-    tasks::{self, Enrollment},
+    tasks::{self, Enrollment, Scope},
 };
 
 #[derive(clap::Subcommand)]
 pub enum Schedule {
     /// Register a task under this account. Every enable defaults to patch.
     Enable {
-        #[arg(long, default_value="patch", value_parser=["check","patch","maintain","full"])]
+        #[arg(long, default_value = "patch", value_parser = Scope::ALL.map(Scope::as_str))]
         mode: String,
     },
     /// Revoke the grant before removing the registered task.
@@ -47,51 +48,15 @@ impl Schedule {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Scope {
-    Check,
-    Patch,
-    Maintain,
-    Full,
-}
-
-impl Scope {
-    fn parse(mode: &str) -> Checked<Self> {
-        match mode {
-            "check" => Ok(Self::Check),
-            "patch" => Ok(Self::Patch),
-            "maintain" => Ok(Self::Maintain),
-            "full" => Ok(Self::Full),
-            _ => Err("Unknown schedule mode".into()),
+fn description(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Check => "Report available work only",
+        Scope::Patch => "Apply same-major updates only",
+        Scope::Maintain => {
+            "Patch, install configured majors and advance the enrolled feature track"
         }
-    }
-
-    fn intent(self) -> Intent {
-        if self == Self::Patch {
-            Intent::Update
-        } else {
-            Intent::Maintain
-        }
-    }
-
-    fn retirement(self, profile: &Config) -> Retirement<'static> {
-        if self == Self::Full && profile.policy.retirement == "explicit" {
-            Retirement::Full
-        } else {
-            Retirement::Disabled
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Self::Check => "Report available work only",
-            Self::Patch => "Apply same-major updates only",
-            Self::Maintain => {
-                "Patch, install configured majors and advance the enrolled feature track"
-            }
-            Self::Full => {
-                "Maintain and retire eligible non-LTS predecessors with their owned aliases and generated or adopted Maven entries, including custom fields. Removal requires prior vendor qualification and policy approval"
-            }
+        Scope::Full => {
+            "Maintain and retire eligible non-LTS predecessors with their owned aliases and generated or adopted Maven entries, including custom fields. Removal requires prior vendor qualification and policy approval"
         }
     }
 }
@@ -105,25 +70,16 @@ fn initialized(ctx: &Context<'_>) -> Result<Records, Failure> {
 }
 
 fn unchanged(ctx: &Context<'_>, expected: Option<&Enrollment>) -> Checked<()> {
-    if ctx.store.enrollment()?.as_ref() != expected {
-        return Err("This schedule was replaced or revoked. Review schedule status.".into());
-    }
-    Ok(())
+    tasks::unchanged(&ctx.store, expected)
 }
 
-fn verify(ctx: &Context<'_>, e: &Enrollment, nonce: &str) -> Checked<()> {
-    let raw = profile_bytes()?;
-    let exe = std::env::current_exe().map_err(|_| "Cannot locate jdkm.exe")?;
-    tasks::authorize(e, &ctx.store.sid, &ctx.profile, &exe, &raw, nonce)?;
-    if tasks::effective_mode(e, &ctx.profile, &raw)? != e.mode {
-        return Err("The authorized mode changed. Review and re-enable scheduling.".into());
-    }
-    Ok(())
+fn verify(ctx: &Context<'_>, e: &Enrollment, nonce: &str) -> Checked<Scope> {
+    tasks::authorize(&ctx.store, e, &ctx.profile, &profile_bytes()?, nonce)
 }
 
 fn describe(e: &Enrollment, enabled: bool, preview: bool) -> Checked<Value> {
     let scope = if enabled || preview {
-        Scope::parse(&e.mode)?.description()
+        description(Scope::parse(&e.mode)?)
     } else {
         "No work authorized"
     };
@@ -191,9 +147,11 @@ fn enable(ctx: &Context<'_>, prior: Option<&Enrollment>, mode: &str) -> Result<V
     tasks::register(&next).map_err(failed)?;
     // No task has authority until its actual definition has been validated
     // and the independent protected grant has been durably published.
-    if let Err(reason) =
-        verify(ctx, &next, &next.nonce).and_then(|()| writer.set_enrollment(Some(&next)))
-    {
+    let publish = || {
+        tasks::verify_registration(&next, &ctx.store.sid, &ctx.profile, &profile_bytes()?)?;
+        writer.set_enrollment(Some(&next))
+    };
+    if let Err(reason) = publish() {
         let cleanup = tasks::unregister(&next);
         return Err(failed(if cleanup.is_ok() {
             reason
@@ -277,16 +235,7 @@ fn preview(ctx: &Context<'_>, intent: &Intent) -> Checked<Plan> {
     let c = records.effective(&ctx.profile);
     let track = records.machine.track.as_ref();
     let snapshot = records.observe(&c, &host::capture()?);
-    let (keys, discover) = intent.queries(&c, &snapshot, track);
-    let catalog = Catalog::query(&c, &snapshot.jdks, keys, &discover, packages::now());
-    let mut plan = Planner {
-        config: &c,
-        snapshot: &snapshot,
-        catalog: &catalog,
-        now: packages::now(),
-        enrolled: track,
-    }
-    .preview(intent);
+    let mut plan = zhdpt_jdkm::plan::prepare(&c, &snapshot, track, intent, false).plan;
     plan.warnings
         .extend(records.machine.transitions.iter().map(|t| t.notice(&c)));
     Ok(plan)
@@ -322,12 +271,8 @@ fn opportunities(patches: &mut Plan, lookup: Checked<Plan>) {
 }
 
 fn execute(ctx: &Context<'_>, e: &Enrollment, nonce: &str) -> ResultCode {
-    let check = || {
-        unchanged(ctx, Some(e))?;
-        verify(ctx, e, nonce)
-    };
-    check().map_err(blocked)?;
-    let scope = Scope::parse(&e.mode).map_err(blocked)?;
+    let scope = verify(ctx, e, nonce).map_err(blocked)?;
+    let check = || verify(ctx, e, nonce).map(|_| ());
     let intent = scope.intent();
     let writer = if ctx.cli.apply {
         let lock = ctx.lock(&host::capture().map_err(blocked)?)?;
@@ -361,15 +306,11 @@ fn execute(ctx: &Context<'_>, e: &Enrollment, nonce: &str) -> ResultCode {
             ..Report::default()
         }),
     };
-    let mut result = outcome.unwrap_or_else(|reason| {
-        let mut blocked = Report {
-            exit_code: 3,
-            ..Report::default()
-        };
-        blocked.plan.blockers.push(reason);
-        blocked
-    });
-    if scope == Scope::Patch && result.exit_code == 0 {
+    let mut outcome = outcome;
+    if scope == Scope::Patch
+        && let Ok(result) = &mut outcome
+        && result.exit_code == 0
+    {
         let policy = &ctx.profile.policy;
         if writer.is_some() {
             result.plan.warnings.extend(
@@ -387,21 +328,13 @@ fn execute(ctx: &Context<'_>, e: &Enrollment, nonce: &str) -> ResultCode {
             );
         }
     }
-    if let Some(lock) = writer.as_ref()
-        && let Err(reason) = history::append(&ctx.store, lock, &ctx.profile, &e.mode, true, &result)
-    {
-        result
-            .plan
-            .warnings
-            .push(Diagnostic::warning("history.unavailable", reason));
-    }
-    let mut report = header(ctx.operation, result.exit_code);
-    report["mode"] = if ctx.cli.apply { "apply" } else { "preview" }.into();
-    report["network"] = json!(ctx.profile.network.mode);
-    report["schedule"] = describe(e, true, false).map_err(blocked)?;
-    if let (Some(fields), Value::Object(data)) = (report.as_object_mut(), json!(result)) {
-        fields.extend(data);
-    }
+    let report = ctx.finish(
+        writer.as_ref(),
+        &e.mode,
+        &ctx.profile.network.mode,
+        Some(describe(e, true, false).map_err(blocked)?),
+        outcome,
+    )?;
     write_report(ctx.cli, report)
 }
 

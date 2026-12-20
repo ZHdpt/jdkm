@@ -11,7 +11,7 @@ use crate::{
     inventory::Jdk,
     ownership::{Records, key},
     paths::{same_home, same_path},
-    plan::{Intent, Plan, Planner},
+    plan::{Intent, Plan},
     platform,
     repair::{self, Job, Support},
     store::{self, Store, Writer},
@@ -28,19 +28,10 @@ pub struct Authority<'a> {
     pub check: &'a dyn Fn() -> Checked<()>,
     pub retirement: Retirement<'a>,
 }
-use std::{
-    fs,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, path::PathBuf};
 
 pub type Checked<T> = Result<T, String>;
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::now;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Stage {
@@ -358,17 +349,22 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
         return Err("Restart Windows before completing this pending operation".into());
     }
     match op.stage {
-        Stage::Launching=>return Err("No final WinGet outcome recorded. Inspect installer activity and products before manual reconciliation. No action replayed.".into()),
-        Stage::Rejected=>{
-            let j=target(&scan,&op.offer.key)?;
-            if op.prior.as_deref()!=j.and_then(|j|j.registration.as_ref().map(|p|p.product_code.as_str())) ||
-                op.offer.installed.as_deref()!=j.and_then(|j|j.registration.as_ref().map(|p|p.version.as_str())){
-                return Err("Failed installer changed product identity. Manual reconciliation required.".into());
+        Stage::Launching => return Err(
+            "No final WinGet outcome recorded. Inspect installer activity and products before manual reconciliation. No action replayed.".into()
+        ),
+        Stage::Rejected => {
+            let registration = target(&scan, &op.offer.key)?.and_then(|j| j.registration.as_ref());
+            if op.prior.as_deref() != registration.map(|p| p.product_code.as_str())
+                || op.offer.installed.as_deref() != registration.map(|p| p.version.as_str())
+            {
+                return Err(
+                    "Failed installer changed product identity. Manual reconciliation required.".into()
+                );
             }
             integrations::restore_environment(&op.environment)?;
             return clear(store);
         }
-        _=>{}
+        _ => {}
     }
     post_install(store, writer, c, &mut op, &Support::default()).map(|_| ())
 }
@@ -448,7 +444,7 @@ fn apply_one(
     op.stage = match &outcome {
         Outcome::Success => Stage::Installed,
         Outcome::Restart => Stage::Restart,
-        Outcome::Failed(reason) if reason.contains("timed out") => Stage::Launching,
+        Outcome::Indeterminate(_) => Stage::Launching,
         Outcome::Failed(_) => Stage::Rejected,
     };
     store::save(&journal(store), &op).map_err(failed)?;
@@ -457,6 +453,9 @@ fn apply_one(
             5,
             "Restart required. Stop until restart, then run repair --apply.".into(),
         )),
+        Outcome::Indeterminate(reason) => Err(failed(format!(
+            "{reason}. Outcome unknown. The pending record was preserved."
+        ))),
         Outcome::Failed(reason) => {
             let state = match recover(store, writer, c) {
                 Ok(()) => "Original product still present or installation absent.".into(),
@@ -496,17 +495,9 @@ pub fn apply(
     let c = records.effective(profile);
     intent.validate(&c)?;
     let s = records.observe(&c, &host::capture()?);
-    let (keys, discover) = intent.queries(&c, &s, enrolled);
-    let at = now();
-    let catalog = Catalog::query(&c, &s.jdks, keys, &discover, at);
-    let planner = Planner {
-        config: &c,
-        snapshot: &s,
-        catalog: &catalog,
-        now: now(),
-        enrolled,
-    };
-    let plan = planner.preview(intent);
+    let prepared = crate::plan::prepare(&c, &s, enrolled, intent, false);
+    let catalog = prepared.catalog;
+    let plan = prepared.plan;
     let mut result = Report {
         plan,
         ..Report::default()
@@ -520,7 +511,7 @@ pub fn apply(
         return Ok(result);
     }
     let maintain = matches!(intent, Intent::Maintain);
-    let successor = if maintain { planner.feature()? } else { None };
+    let successor = result.plan.successor.clone();
     let support = Support::from_catalog(&catalog, now());
     let mut client = None;
     for action in &mut result.plan.actions {

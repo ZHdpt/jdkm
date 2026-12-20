@@ -1,6 +1,6 @@
 //! One mutation per approved operation. The caller owns the writer lock,
 //! lifecycle and retention decisions, journal, and post-install rescan.
-use super::{Winget, failure, pins, supports};
+use super::{Winget, pins, supports};
 use crate::{
     catalog::{Evidence, Key, package_version},
     config::{Config, Uniqueness},
@@ -29,14 +29,17 @@ pub enum Outcome {
     Success,
     Restart,
     Failed(String),
+    Indeterminate(String),
 }
 
 impl Outcome {
-    fn from_exit(code: u32) -> Self {
+    #[cfg(any(windows, test))]
+    pub(super) fn from_exit(code: u32) -> Self {
         match code {
             0 => Self::Success,
             0x8A150109..=0x8A15010B | 3010 | 1641 | 0x80070BC2 | 0x80070669 => Self::Restart,
-            _ => Self::Failed(failure(code)),
+            0x80072EE2 | 0x800705B4 | 1460 => Self::Indeterminate(super::failure(code)),
+            _ => Self::Failed(super::failure(code)),
         }
     }
 }
@@ -212,9 +215,6 @@ impl Winget {
             }
         }
         check()?;
-        Ok(match (self.mutate)(&args) {
-            Ok(code) => Outcome::from_exit(code),
-            Err(message) => Outcome::Failed(message),
-        })
+        (self.mutate)(&args)
     }
 }

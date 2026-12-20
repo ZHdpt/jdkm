@@ -28,6 +28,14 @@ pub mod toolchains;
 pub mod transport;
 pub mod winget;
 
+/// UTC seconds shared by provider evidence, plans and persisted activity.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
     pub jdks: Vec<inventory::Jdk>,

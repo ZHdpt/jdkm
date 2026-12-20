@@ -139,15 +139,7 @@ pub fn append(
     scheduled: bool,
     report: &Report,
 ) -> Checked<()> {
-    append_at(
-        store,
-        writer,
-        config,
-        mode,
-        scheduled,
-        report,
-        packages::now(),
-    )
+    append_at(store, writer, config, mode, scheduled, report, crate::now())
 }
 
 fn append_at(
@@ -225,7 +217,7 @@ fn append_at(
 /// Newest first. A deferred operation or restart is not a failed run.
 pub fn query(store: &Store, config: &Config, last: Option<usize>, failed: bool) -> Checked<Value> {
     // Ordinary readers never need access to the private journals.
-    let mut runs = read(store, config, packages::now(), true)?;
+    let mut runs = read(store, config, crate::now(), true)?;
     if failed {
         runs.retain(|run| matches!(run.exit_code, 2 | 4));
     }

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
 use zhdpt_jdkm::{
     Diagnostic, Snapshot,
-    config::{Config, DefaultStrategy, Network},
+    config::{Config, DefaultStrategy},
     host::{self, Host},
     ownership::{self, Records},
     plan::{Action, Intent, Plan},
@@ -207,6 +207,52 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Record only applied work. A reporting error must not replace a
+    /// partial result, hide a pending restart or cause an installer retry.
+    fn finish(
+        &self,
+        writer: Option<&zhdpt_jdkm::store::Writer<'_>>,
+        mode: &str,
+        network: &str,
+        schedule: Option<Value>,
+        outcome: Result<zhdpt_jdkm::packages::Report, String>,
+    ) -> Result<Value, Failure> {
+        let mut run = outcome.unwrap_or_else(|reason| {
+            let mut r = zhdpt_jdkm::packages::Report {
+                exit_code: 3,
+                ..Default::default()
+            };
+            r.plan.blockers.push(reason);
+            r
+        });
+        if let Some(lock) = writer
+            && let Err(reason) = zhdpt_jdkm::history::append(
+                &self.store,
+                lock,
+                &self.profile,
+                mode,
+                schedule.is_some(),
+                &run,
+            )
+        {
+            run.plan
+                .warnings
+                .push(Diagnostic::warning("history.unavailable", reason));
+        }
+        let mut report = super::header(self.operation, run.exit_code);
+        report["mode"] = if writer.is_some() { "apply" } else { "preview" }.into();
+        report["network"] = network.into();
+        if let Some(t) = schedule {
+            report["schedule"] = t;
+        }
+        let fields = serde_json::to_value(run)
+            .map_err(|_| failed("Cannot encode maintenance report".into()))?;
+        if let (Some(header), Value::Object(fields)) = (report.as_object_mut(), fields) {
+            header.extend(fields)
+        }
+        Ok(report)
+    }
+
     fn lock(&self, h: &Host) -> Result<zhdpt_jdkm::store::Writer<'_>, Failure> {
         platform::preflight(&self.profile, h, self.cli.config.as_deref()).map_err(blocked)?;
         let lock = self.store.lock().map_err(blocked)?;
@@ -325,19 +371,10 @@ impl Context<'_> {
         if let Job::Default(rule) = job {
             c.default = rule.clone().unwrap_or_else(|| self.profile.default.clone());
         }
-        if let Some(url) = &self.cli.proxy {
-            c.network = Network {
-                mode: "proxy".into(),
-                url: Some(url.clone()),
-            };
-        }
-        if self.cli.no_proxy {
-            c.network = Network {
-                mode: "direct".into(),
-                url: None,
-            };
-        }
-        c.network.validate().map_err(invalid)?;
+        c.network = c
+            .network
+            .route(self.cli.proxy.as_deref(), self.cli.no_proxy)
+            .map_err(invalid)?;
         let s = records.observe(&c, &h);
         let online = !self.cli.offline && *job != Job::Sync && s.jdks.iter().any(|j| j.managed);
         let support = if online {
@@ -488,19 +525,10 @@ pub fn packages(
     }
     intent.validate(&profile).map_err(invalid)?;
     let mut c = profile.clone();
-    if let Some(url) = &cli.proxy {
-        c.network = Network {
-            mode: "proxy".into(),
-            url: Some(url.clone()),
-        };
-    }
-    if cli.no_proxy {
-        c.network = Network {
-            mode: "direct".into(),
-            url: None,
-        };
-    }
-    c.network.validate().map_err(invalid)?;
+    c.network = c
+        .network
+        .route(cli.proxy.as_deref(), cli.no_proxy)
+        .map_err(invalid)?;
     let store = ownership::live_store().map_err(blocked)?;
     let view = store.read().map_err(blocked)?;
     let records = Records::decode(&view).map_err(blocked)?;
@@ -520,7 +548,7 @@ pub fn packages(
         },
         || {
             let lock = ctx.lock(&host::capture().map_err(blocked)?)?;
-            let mut r = zhdpt_jdkm::packages::apply(
+            let outcome = zhdpt_jdkm::packages::apply(
                 &ctx.store,
                 &lock,
                 &c,
@@ -539,36 +567,14 @@ pub fn packages(
                         Retirement::Disabled
                     },
                 },
-            )
-            .unwrap_or_else(|reason| {
-                let mut r = zhdpt_jdkm::packages::Report {
-                    exit_code: 3,
-                    ..Default::default()
-                };
-                r.plan.blockers.push(reason);
-                r
-            });
-            if let Err(reason) = zhdpt_jdkm::history::append(
-                &ctx.store,
-                &lock,
-                &c,
+            );
+            let result = ctx.finish(
+                Some(&lock),
                 if retire { "retire" } else { name },
-                false,
-                &r,
-            ) {
-                r.plan
-                    .warnings
-                    .push(Diagnostic::warning("history.unavailable", reason));
-            }
-            let mut result = super::header(name, r.exit_code);
-            result["mode"] = "apply".into();
-            result["network"] = c.network.mode.into();
-            if let (Some(fields), Value::Object(report)) = (
-                result.as_object_mut(),
-                serde_json::to_value(r).map_err(|e| failed(e.to_string()))?,
-            ) {
-                fields.extend(report);
-            }
+                &c.network.mode,
+                None,
+                outcome,
+            )?;
             write_report(cli, result)
         },
     )
@@ -695,14 +701,10 @@ pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
     if (cli.offline || local_only) && (cli.proxy.is_some() || cli.no_proxy) {
         return Err(invalid("Proxy switches require an online operation".into()));
     }
-    if let Some(url) = &cli.proxy {
-        Network {
-            mode: "proxy".into(),
-            url: Some(url.clone()),
-        }
-        .validate()
+    profile
+        .network
+        .route(cli.proxy.as_deref(), cli.no_proxy)
         .map_err(invalid)?;
-    }
     if let Local::Adopt(ref intent) = local {
         intent.validate(&profile).map_err(invalid)?;
     }
@@ -852,6 +854,42 @@ fn publish_approval(f: impl FnOnce() -> Result<(), String>) -> Result<(), Failur
 mod tests {
     use super::*;
     use crate::support::{StandIns, six_jdks};
+    #[test]
+    fn preview_preserves_history_and_history_failure_cannot_hide_restart() {
+        use clap::Parser;
+        let root = tempfile::tempdir().unwrap();
+        let cli = Cli::try_parse_from(["jdkm", "schedule", "run"]).unwrap();
+        let context = Context {
+            cli: &cli,
+            profile: Config::default(),
+            operation: "schedule run",
+            store: Store {
+                machine: root.path().join("machine"),
+                user: root.path().join("user"),
+                sid: "test".into(),
+            },
+        };
+        let preview = context
+            .finish(None, "patch", "system", Some(json!({})), Err("held".into()))
+            .unwrap();
+        assert_eq!(preview["exit_code"], 3);
+        assert_eq!(preview["mode"], "preview");
+        assert!(!context.store.machine.exists());
+        let writer = context.store.lock().unwrap();
+        let file = context.store.machine.join("history.json");
+        std::fs::write(&file, b"malformed").unwrap();
+        let run = zhdpt_jdkm::packages::Report {
+            exit_code: 5,
+            ..Default::default()
+        };
+        let result = context
+            .finish(Some(&writer), "patch", "system", Some(json!({})), Ok(run))
+            .unwrap();
+        assert_eq!(result["exit_code"], 5);
+        assert_eq!(result["warnings"][0]["code"], "history.unavailable");
+        assert_eq!(std::fs::read(file).unwrap(), b"malformed");
+    }
+
     #[test]
     fn setup_hands_off_once_after_publication_and_stops_on_cancel() {
         use std::cell::Cell;

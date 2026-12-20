@@ -250,7 +250,7 @@ pub(super) fn attempt(run: &Run<'_>, t: &Transition) -> Checked<()> {
     op.phase = match outcome {
         Ok(Outcome::Success) => Phase::Removed,
         Ok(Outcome::Restart) => Phase::Restart(now()),
-        Ok(Outcome::Failed(_)) => {
+        Ok(Outcome::Failed(_) | Outcome::Indeterminate(_)) => {
             return Err("Uncertain uninstall result. Inspect products before repair.".into());
         }
         Err(reason) => {

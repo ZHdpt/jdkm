@@ -2,10 +2,9 @@
 use clap::Subcommand;
 use std::io::{self, Write};
 use zhdpt_jdkm::{
-    catalog::Catalog,
-    config::{Config, Network},
+    config::Config,
     host, ownership,
-    plan::{Intent, Plan, Planner},
+    plan::{Intent, Plan},
 };
 
 #[derive(Subcommand)]
@@ -112,45 +111,14 @@ pub fn run(
             "Proxy switches require an online catalog operation".into(),
         ));
     }
-    if let Some(url) = proxy {
-        c.network = Network {
-            mode: "proxy".into(),
-            url: Some(url),
-        };
-    } else if direct {
-        c.network = Network {
-            mode: "direct".into(),
-            url: None,
-        };
-    }
-    c.network.validate().map_err(|e| (2, e))?;
+    c.network = c
+        .network
+        .route(proxy.as_deref(), direct)
+        .map_err(|e| (2, e))?;
     let (snapshot, track, _) = ownership::inventory(c, &host::capture().map_err(|e| (3, e))?);
-    let (keys, discover) = intent.queries(c, &snapshot, track.as_ref());
-    let online = !(offline || local || keys.is_empty() && discover.is_empty());
-    let catalog = if online {
-        Catalog::query(c, &snapshot.jdks, keys, &discover, super::now())
-    } else {
-        Catalog::default()
-    };
-    let mut plan = Planner {
-        config: c,
-        snapshot: &snapshot,
-        catalog: &catalog,
-        now: super::now(),
-        enrolled: track.as_ref(),
-    }
-    .preview(&intent);
-    if !matches!(intent, Intent::Search { .. }) {
-        plan.warnings
-            .extend(snapshot.diagnostics.into_iter().filter(|d| {
-                d.code.starts_with("registry.")
-                    || d.code.starts_with("inventory.")
-                    || d.code.starts_with("ownership.")
-                    || d.code.starts_with("retention.")
-                    || matches!(intent, Intent::Repair | Intent::Adopt { maven: true, .. })
-                        && d.code.starts_with("maven.")
-            }));
-    }
+    let prepared = zhdpt_jdkm::plan::prepare(c, &snapshot, track.as_ref(), &intent, offline);
+    let plan = prepared.plan;
+    let online = prepared.online;
     let code = if plan.blockers.is_empty() { 0 } else { 3 };
     let mut out = io::stdout().lock();
     let printed = if json {

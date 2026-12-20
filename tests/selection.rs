@@ -355,7 +355,7 @@ fn confirmed_eol_permits_a_successor_and_retained_lts_patches_but_no_fallback_do
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
     assert_eq!(installs(&plan), std::slice::from_ref(&successor));
     assert_eq!(plan.projected_default, Some(successor.clone()));
-    assert_eq!(planner.feature().unwrap(), Some(successor));
+    assert_eq!(plan.successor, Some(successor));
     assert!(plan.actions.iter().all(|a| a.target != active));
     let support = zhdpt_jdkm::repair::Support::from_catalog(&cat, NOW);
     assert_eq!(support.ended, cat.ended);

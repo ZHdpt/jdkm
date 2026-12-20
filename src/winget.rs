@@ -22,7 +22,8 @@ pub struct Offer {
 }
 
 type Runner = Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>;
-type Mutator = Box<dyn Fn(&[&str]) -> Result<u32, String> + Send + Sync>;
+// Err is reserved for failures before a process started.
+type Mutator = Box<dyn Fn(&[&str]) -> Result<Outcome, String> + Send + Sync>;
 
 fn supports(help: &str, flag: &str) -> bool {
     help.split(|c: char| c.is_whitespace() || c == ',')
@@ -193,6 +194,7 @@ impl Winget {
 }
 
 // HRESULT values from the WinGet project's AppInstallerErrors.h.
+#[cfg(any(windows, test))]
 fn failure(code: u32) -> String {
     let reason = match code {
         0x8A150002 => "rejected query options. Check client capabilities and proxy policy",

@@ -67,7 +67,7 @@ fn fixture(mode: &'static str, pin: &'static str, status: u32) -> (Winget, Calls
             .lock()
             .unwrap()
             .push(args.iter().map(|v| v.to_string()).collect());
-        Ok(status)
+        Ok(Outcome::from_exit(status))
     });
     (w, calls)
 }
@@ -210,7 +210,6 @@ fn failure_and_restart_never_trigger_a_second_command_or_a_direct_retry() {
         (1602, "cancelled"),
         (0x8A15003A, "policy"),
         (1603, "failed"),
-        (0x80072EE2, "timed out"),
     ] {
         let (w, calls) = fixture("proxy", "", code);
         let op = PackageOperation::Install(evidence(&w, false, false));
@@ -223,6 +222,18 @@ fn failure_and_restart_never_trigger_a_second_command_or_a_direct_retry() {
     for code in [3010, 0x8A150109, 0x8A15010A, 0x8A15010B, 1641] {
         assert_eq!(Outcome::from_exit(code), Outcome::Restart);
     }
+}
+
+#[test]
+fn losing_status_after_launch_is_distinct_from_refusal_to_launch() {
+    let (mut w, calls) = fixture("proxy", "", 0x80072EE2);
+    let op = PackageOperation::Install(evidence(&w, false, false));
+    assert!(matches!(w.change(&op), Ok(Outcome::Indeterminate(_))));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    w.mutate = Box::new(|_| Ok(Outcome::Indeterminate("status lost".into())));
+    assert!(matches!(w.change(&op), Ok(Outcome::Indeterminate(_))));
+    w.mutate = Box::new(|_| Err("could not start".into()));
+    assert_eq!(w.change(&op), Err("could not start".into()));
 }
 
 #[test]

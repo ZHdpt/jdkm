@@ -177,6 +177,24 @@ section!(Network {
 });
 
 impl Network {
+    /// A command override replaces the entire configured route, including
+    /// the saved proxy address. Validate before setup or provider access.
+    pub fn route(&self, proxy: Option<&str>, direct: bool) -> Result<Self, String> {
+        let route = match (proxy, direct) {
+            (Some(_), true) => return Err("Conflicting network overrides".into()),
+            (Some(url), false) => Self {
+                mode: "proxy".into(),
+                url: Some(url.to_owned()),
+            },
+            (None, true) => Self {
+                mode: "direct".into(),
+                url: None,
+            },
+            (None, false) => self.clone(),
+        };
+        route.validate()?;
+        Ok(route)
+    }
     /// Validate the final mode and endpoint together, including any CLI override.
     /// Diagnostics deliberately omit the endpoint.
     pub fn validate(&self) -> Result<(), String> {
@@ -657,6 +675,21 @@ mod tests {
         assert!(Config::parse(&format!("links.current = '{oversized}'")).is_err());
     }
 
+    #[test]
+    fn network_override_replaces_the_complete_route_and_keeps_the_original() {
+        let saved = Network::default()
+            .route(Some("http://example.invalid:8080"), false)
+            .unwrap();
+        assert_eq!(saved.route(None, false).unwrap(), saved);
+        let direct = saved.route(None, true).unwrap();
+        assert!(direct.url.is_none() && direct.mode == "direct");
+        assert!(
+            saved
+                .route(Some("http://example.invalid:8080"), true)
+                .is_err()
+        );
+        assert!(saved.url.is_some());
+    }
     #[test]
     fn proxy_mode_requires_a_single_valid_http_authority() {
         for url in [

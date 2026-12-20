@@ -5,9 +5,9 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(test)]
 use zhdpt_jdkm::inspect;
+use zhdpt_jdkm::now;
 use zhdpt_jdkm::{Snapshot, config::Config, host, ownership, paths, repair::Job};
 mod preview;
 mod workflow;
@@ -162,13 +162,6 @@ fn header(operation: &str, code: u8) -> Value {
         "schema":1, "operation":operation,"mode":"offline","observed_at":timestamp,
         "actions":[],"warnings":[],"blockers":[],"result":if code==0 {"ok"} else {"blocked"},"exit_code":code
     })
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
