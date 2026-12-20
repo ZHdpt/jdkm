@@ -1,14 +1,19 @@
-//! Read-only JDK discovery and diagnostics. No package or setup actions are available in M1.
+//! Local inventory, catalog evidence and read-only maintenance previews.
 use serde::Serialize;
 
+pub mod catalog;
 pub mod config;
 mod discovery;
 pub mod environment;
 pub mod host;
 pub mod inventory;
+pub mod lifecycle;
 pub mod maven;
 pub mod paths;
+pub mod plan;
 pub mod policy;
+pub mod transport;
+pub mod winget;
 
 #[derive(Debug, Serialize)]
 pub struct Snapshot {

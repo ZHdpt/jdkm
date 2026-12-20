@@ -234,7 +234,8 @@ impl JavaVersion {
     }
 }
 
-pub(crate) fn java_release(version: &str) -> Result<[u32; 4], &'static str> {
+#[cfg(test)]
+fn java_release(version: &str) -> Result<[u32; 4], &'static str> {
     java_version(version).map(|v| v.release)
 }
 

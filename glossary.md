@@ -16,6 +16,7 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | GA / EA | Generally available / early access. Only GA releases qualify for installation. |
 | LTS | Long-term support designation. An LTS acquired through feature tracking stays managed after the next GA. |
 | EOL / EOSL | End of life / end of service life for a vendor's release line. Requires affirmative lifecycle evidence. A missing package or OS certification cannot establish EOL. |
+| Offer | A WinGet version with a matching machine-wide x64 installer and fresh vendor evidence for the requested GA line. It does not establish entitlement, ownership, operating system certification or permission to install. |
 | Catalog lag | A vendor publishes an update ahead of the configured WinGet catalog. Report it without changing vendors. |
 | Qualification | Recorded test evidence for a specific OS, package, provider and operation. Vendor OS certification is a separate fact. |
 
@@ -54,6 +55,7 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Retention window | Time to keep an EOL non-LTS usable with its verified successor. Default seven days from the later of confirmed EOL and successful local verification. |
 | Retirement | Authorized removal of an eligible tracked non-LTS predecessor after revalidation. Expiry alone grants no removal authority. |
 | Protected / pinned | Protection blocks retirement and vendor replacement. Pinning additionally prevents automatic patching. |
+| Projected default | The vendor and major the planner expects after verification of the proposed changes. A blocked or manual selection preserves the existing default. |
 | Preview / apply | A preview describes changes without making them. `--apply` recomputes and executes authorized work within the requested scope. |
 | Update / maintain / repair | Update patches existing installations. Maintain also handles configured additions and feature transitions. Repair reconciles owned integrations without invoking installers. |
 | Schedule mode | Scheduling starts disabled. `check` reports, `patch` applies same-major updates, `maintain` adds feature transitions, and explicit `full` also permits eligible unattended retirement. |

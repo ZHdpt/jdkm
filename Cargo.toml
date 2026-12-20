@@ -1,9 +1,9 @@
 [package]
 name = "zhdpt-jdkm"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Read-only Windows JDK inventory and Maven toolchain diagnostics"
+description = "Read-only Windows JDK inventory, catalog and maintenance previews"
 publish = false
 
 [[bin]]
@@ -19,7 +19,12 @@ toml = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_Networking_WinHttp",
+    "Win32_Foundation",
+    "Win32_Storage_Packaging_Appx",
+] }
 
 [dev-dependencies]
 tempfile = "3"

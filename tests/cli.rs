@@ -60,10 +60,31 @@ fn invalid_inputs_exit_two_before_inspection() {
     for args in [
         &["--config", "missing.toml", "--json", "list"][..],
         &["doctor", "--apply", "--json"],
-        &["maintain", "--json"],
+        &["maintain", "--apply", "--json"],
+        &["maintain", "--retire", "--json"],
+        &["install", "0", "--json"],
+        &["adopt", "--json"],
+        &["adopt", "--all", "17", "--json"],
+        &["search", "--vendor", "wrong", "--json"],
+        &[
+            "search",
+            "--proxy",
+            "http://proxy.invalid",
+            "--no-proxy",
+            "--json",
+        ],
+        &["update", "--offline", "--no-proxy", "--json"],
+        &[
+            "install",
+            "21",
+            "--proxy",
+            "http://user:pass@proxy.invalid",
+            "--json",
+        ],
     ] {
         let value = json_result(&run(args, dir), 2);
         assert!(!value["blockers"].as_array().unwrap().is_empty());
+        assert!(!value.to_string().contains("proxy.invalid"));
     }
     assert_eq!(dir.read_dir().unwrap().count(), 0);
     let bad = "network.mode = 'proxy'\nnetwork.url='http://user:pass@proxy.internal'";
@@ -75,6 +96,35 @@ fn invalid_inputs_exit_two_before_inspection() {
         std::fs::read_to_string(dir.join("broken.toml")).unwrap(),
         bad
     );
+}
+
+#[test]
+fn offline_previews_never_infer_state_or_request_a_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (op, expected) in [
+        ("search --major 21", 3),
+        ("install 21", 3),
+        ("adopt --all --links --maven", 0),
+        ("repair", 0),
+        ("update", 0),
+        ("maintain --dry-run", 0),
+    ] {
+        let mut args = op.split(' ').collect::<Vec<_>>();
+        args.extend(["--offline", "--json"]);
+        let output = run(&args, tmp.path());
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if cfg!(windows) {
+            assert_eq!(output.status.code(), Some(expected), "{op} {result}");
+            assert_eq!(result["mode"], "preview");
+            assert_eq!(result["exit_code"], expected);
+            assert_eq!(result["network"], "offline");
+            assert!(result["offers"].as_array().unwrap().is_empty());
+        } else {
+            assert_eq!(output.status.code(), Some(3));
+        }
+        assert!(result["actions"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]

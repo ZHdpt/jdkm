@@ -1,5 +1,6 @@
 //! Deterministic default selection over a caller-supplied set of candidates.
 //! Production maintenance must filter on ownership and vendor support first.
+use crate::catalog::Key;
 use crate::config::{Config, DefaultStrategy};
 use crate::inventory::Jdk;
 
@@ -8,16 +9,28 @@ pub fn select_default<'a>(
     candidates: impl IntoIterator<Item = &'a Jdk>,
     is_lts: impl Fn(&Jdk) -> bool,
 ) -> Option<&'a Jdk> {
+    let candidates: Vec<_> = candidates.into_iter().collect();
+    let keys: Vec<_> = candidates
+        .iter()
+        .map(|j| (Key::new(j.major, &j.vendor), is_lts(j)))
+        .collect();
+    let selected = rank(config, &keys)?;
+    Some(candidates[selected])
+}
+
+/// Projected installations can participate without inventing a JDK home.
+pub(crate) fn rank(config: &Config, keys: &[(Key, bool)]) -> Option<usize> {
     let default = &config.default;
     let dist = &config.distribution;
-    let mut ranked = candidates
-        .into_iter()
-        .filter(|j| {
+    let mut ranked = keys
+        .iter()
+        .enumerate()
+        .filter(|(_, (j, lts))| {
             dist.allowed.contains(&j.vendor)
                 && match default.strategy {
                     DefaultStrategy::Manual => false,
                     DefaultStrategy::Highest => true,
-                    DefaultStrategy::HighestLts => is_lts(j),
+                    DefaultStrategy::HighestLts => *lts,
                     DefaultStrategy::Fixed => {
                         Some(j.major) == default.major
                             && default.vendor.as_ref().is_none_or(|v| v == &j.vendor)
@@ -26,19 +39,19 @@ pub fn select_default<'a>(
         })
         .collect::<Vec<_>>();
 
-    let major = ranked.iter().map(|j| j.major).max()?;
-    ranked.retain(|j| j.major == major);
+    let major = ranked.iter().map(|(_, (j, _))| j.major).max()?;
+    ranked.retain(|(_, (j, _))| j.major == major);
     // A preference resolves a tie only. It cannot make an absent vendor appear.
     if ranked.len() > 1 {
         let vendor = dist.overrides.get(&major.to_string()).or_else(|| {
             dist.preference
                 .iter()
-                .find(|v| ranked.iter().any(|j| &j.vendor == *v))
+                .find(|v| ranked.iter().any(|(_, (j, _))| &j.vendor == *v))
         })?;
-        ranked.retain(|j| &j.vendor == vendor);
+        ranked.retain(|(_, (j, _))| &j.vendor == vendor);
     }
     match ranked.as_slice() {
-        [only] => Some(only),
+        [(index, _)] => Some(*index),
         _ => None,
     }
 }

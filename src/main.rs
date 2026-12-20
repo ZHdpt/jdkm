@@ -7,20 +7,30 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 use zhdpt_jdkm::{Snapshot, config::Config, host, inspect, paths};
+mod preview;
 
 #[derive(Parser)]
 #[command(
     name = "jdkm",
     version,
-    about = "zhdpt jdkm — offline Windows JDK inventory (read-only)"
+    about = "zhdpt jdkm — Windows JDK inventory and maintenance previews (read-only)"
 )]
 struct Cli {
     /// Emit a versioned JSON result.
     #[arg(long, global = true)]
     json: bool,
-    /// Require local evidence only (always true in this release).
+    /// Require local evidence only. Never call WinGet or vendor APIs.
     #[arg(long, global = true)]
     offline: bool,
+    /// Use this HTTP proxy for both WinGet and vendor queries.
+    #[arg(long, global = true, conflicts_with_all=["offline","no_proxy"], value_name="URL")]
+    proxy: Option<String>,
+    /// Require a direct connection on both query paths.
+    #[arg(long, global = true, conflicts_with = "offline")]
+    no_proxy: bool,
+    /// Explicitly request a preview. Changes are unavailable in this release.
+    #[arg(long, global = true)]
+    dry_run: bool,
     /// Read a local TOML profile instead of the machine configuration.
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
@@ -30,6 +40,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Preview(preview::Request),
     /// Show installed Oracle and Temurin JDKs and local registration evidence.
     List,
     /// Show the configured selection, effective Java paths and stable aliases.
@@ -54,6 +66,7 @@ enum MavenCommand {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Preview(req) => req.name(),
             Self::List => "list",
             Self::Current => "current",
             Self::Doctor => "doctor",
@@ -105,14 +118,18 @@ fn load_config(requested: Option<&Path>) -> Result<Config, String> {
 }
 
 fn header(operation: &str, code: u8) -> Value {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let timestamp = now();
     json!({
         "schema":1, "operation":operation,"mode":"offline","observed_at":timestamp,
         "actions":[],"warnings":[],"blockers":[],"result":if code==0 {"ok"} else {"blocked"},"exit_code":code
     })
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
@@ -121,6 +138,7 @@ fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
         .diagnostics
         .iter()
         .filter(|d| match command {
+            Command::Preview(_) => false,
             Command::Doctor => true,
             Command::List | Command::Current => !d.code.starts_with("maven."),
             Command::Maven { .. } => {
@@ -282,10 +300,23 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
     Ok(())
 }
 
-fn run(cli: Cli) -> Result<(), (u8, String)> {
-    let config = load_config(cli.config.as_deref()).map_err(|msg| (2, msg))?;
-    let machine = host::capture().map_err(|msg| (3, msg))?;
+fn run(cli: Cli) -> Result<u8, (u8, String)> {
+    let mut config = load_config(cli.config.as_deref()).map_err(|msg| (2, msg))?;
     let command = cli.command.unwrap_or(Command::List);
+    if let Command::Preview(req) = command {
+        return preview::run(
+            req,
+            &mut config,
+            cli.proxy,
+            cli.no_proxy,
+            cli.offline,
+            cli.json,
+        );
+    }
+    if cli.proxy.is_some() || cli.no_proxy || cli.dry_run {
+        return Err((2,"Inventory commands are always local. Proxy and preview switches apply to catalog operations.".into()));
+    }
+    let machine = host::capture().map_err(|msg| (3, msg))?;
     let snapshot = inspect(&config, &machine);
     let result = report(&command, &snapshot).map_err(|_| {
         (
@@ -299,9 +330,13 @@ fn run(cli: Cli) -> Result<(), (u8, String)> {
     } else {
         render(&mut out, &command, &snapshot, &result)
     };
-    printed.or_else(|e| {
+    output(printed, 0)
+}
+
+fn output(printed: io::Result<()>, code: u8) -> Result<u8, (u8, String)> {
+    printed.map(|_| code).or_else(|e| {
         if e.kind() == io::ErrorKind::BrokenPipe {
-            Ok(())
+            Ok(code)
         } else {
             Err((4, e.to_string()))
         }
@@ -322,15 +357,21 @@ fn fail(json: bool, operation: &str, code: u8, message: String) -> ExitCode {
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) if e.use_stderr() && env::args_os().any(|a| a == "--json") => {
-            return fail(true, "parse", 2, e.to_string());
+        Err(e) if e.use_stderr() => {
+            let json = env::args_os().any(|a| a == "--json");
+            let message = if env::args_os().any(|a| a.to_string_lossy().contains("://")) {
+                "Invalid arguments. Check the command and network options with --help.".into()
+            } else {
+                e.to_string()
+            };
+            return fail(json, "parse", 2, message);
         }
         Err(e) => e.exit(),
     };
     let op = cli.command.as_ref().unwrap_or(&Command::List).name();
     let json = cli.json;
     match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err((code, message)) => fail(json, op, code, message),
     }
 }

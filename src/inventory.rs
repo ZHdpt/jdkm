@@ -49,8 +49,7 @@ impl Registration {
             })
     }
 
-    // MSI build/revision fields are vendor-specific. Cross-check the Java display
-    // name and the common version components instead of guessing a runtime build.
+    // Use the same vendor-specific mapping for adoption and update previews.
     fn matches_release(&self, jdk: &Home) -> bool {
         let label = match (jdk.vendor.as_str(), self.publisher.as_str()) {
             ("oracle", "Oracle Corporation") => self
@@ -69,23 +68,23 @@ impl Registration {
         let Ok(actual) = discovery::java_version(&jdk.version) else {
             return false;
         };
-        if !self
-            .version
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'.')
-        {
-            return false;
-        }
-        let Ok(packaged) = discovery::java_release(&self.version) else {
+        let Some(packaged) = crate::catalog::package_version(&self.version, jdk.major) else {
             return false;
         };
-        let components = if jdk.vendor == "oracle" { 4 } else { 3 };
+        let runtime = match jdk.runtime_version.as_deref() {
+            Some(v) => match discovery::java_version(v) {
+                Ok(parsed) if display.agrees_with(parsed) => parsed,
+                _ => return false,
+            },
+            None => actual,
+        };
+        let observed = discovery::JavaVersion {
+            build: runtime.build.or(display.build),
+            ..runtime
+        };
         self.has_product_code()
             && display.agrees_with(actual)
-            && packaged[..components] == actual.release[..components]
-            && jdk.runtime_version.as_deref().is_none_or(|runtime| {
-                discovery::java_version(runtime).is_ok_and(|parsed| display.agrees_with(parsed))
-            })
+            && crate::catalog::matches_package(&jdk.vendor, observed, packaged)
     }
 }
 
@@ -228,6 +227,9 @@ mod tests {
         home.runtime_version = Some("17.0.20.1+2".into());
         assert!(!registration.matches_release(&home));
         home.runtime_version = None;
+        assert!(registration.matches_release(&home));
+        registration.version = "17.0.20.102".into();
+        assert!(!registration.matches_release(&home));
         registration.version = "17.0.20.101+5".into();
         assert!(!registration.matches_release(&home));
     }

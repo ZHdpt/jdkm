@@ -1,0 +1,32 @@
+{
+  "index": {
+    "available_lts_releases": [8, 11, 17, 21, 25],
+    "available_releases": [8, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+    "most_recent_lts": 25,
+    "most_recent_feature_release": 27,
+    "most_recent_feature_version": 28,
+    "tip_version": 29
+  },
+  "assets": [
+    {
+      "vendor": "eclipse", "release_name": "jdk-21.0.13.1+2",
+      "version": {"major": 21, "build": 2, "openjdk_version": "21.0.13.1+2-LTS"},
+      "binary": {
+        "architecture": "x64", "os": "windows", "image_type": "jdk", "jvm_impl": "hotspot",
+        "project": "jdk", "updated_at": "2026-11-20T10:15:15Z",
+        "installer": {"name": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.msi"}
+      }
+    }
+  ],
+  "legacy": [
+    {
+      "vendor": "eclipse", "release_name": "jdk8u514-b01",
+      "version": {"major": 8, "build": 1, "openjdk_version": "1.8.0_514-b01"},
+      "binary": {
+        "architecture": "x64", "os": "windows", "image_type": "jdk", "jvm_impl": "hotspot",
+        "project": "jdk", "updated_at": "2026-11-29T16:04:26Z",
+        "installer": {"name": "OpenJDK8U-jdk_x64_windows_hotspot_8u514b01.msi"}
+      }
+    }
+  ]
+}

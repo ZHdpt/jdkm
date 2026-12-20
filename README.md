@@ -1,8 +1,8 @@
 # zhdpt jdkm
 
-**v1.0 design finalized · 20 December 2026 · M1 read-only inventory complete with local verification**
+**0.2.0 development build · 20 December 2026 · Read-only through M2**
 
-`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. The current build inspects Oracle JDK, Eclipse Temurin, Java paths and Maven toolchains offline. WinGet installation, updates, ownership and repairs are planned for later milestones.
+`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect local Oracle and Eclipse Temurin installations offline, compare WinGet offers against vendor releases and preview maintenance. The current build makes no package, ownership, environment or toolchain changes.
 
 ## Try the read-only build
 
@@ -17,12 +17,21 @@ cargo build --release --locked
 .\target\release\jdkm.exe maven doctor
 ```
 
-No setup or elevation is required to inspect a machine. All discovered resources remain unmanaged.
+No setup or elevation is required to inspect a machine. All discovered resources remain unmanaged. To see which patches are available, run an online preview.
+
+```powershell
+.\target\release\jdkm.exe update
+.\target\release\jdkm.exe search --major 21 --diagnostics
+.\target\release\jdkm.exe adopt --all --links --maven --offline
+```
+
+The last command shows the resources eligible for adoption. Ownership begins in M3. The executable rejects `--apply`.
 
 ## Project documents
 
 | Document | What it covers |
 | --- | --- |
+| [Catalog and previews](docs/m2.md) | Available commands, proxy settings, interpretation of results and local verification |
 | [Detailed design](docs/design.md) | CLI behavior, configuration, release selection, ownership, Windows integration and recovery |
 | [Development roadmap](docs/roadmap.md) | Delivery sequence, platform qualification and [release criteria](docs/roadmap.md#first-release-criteria) |
 | [Glossary](glossary.md) | Shared terminology for releases, ownership, paths, Maven and automation |

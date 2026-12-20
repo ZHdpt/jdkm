@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0 complete · M1 complete with local evidence · M2–M6 pending**
+**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete with local evidence · M3–M6 pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -49,16 +49,16 @@ M0 records design decisions. For M1 and M2, local Windows and portable tests can
 
 ## M2 · Prove catalog discovery and preview
 
-After M1, package queries and lifecycle rules can progress independently against the same inventory fixtures. Integrate them through the planner before any writes are enabled.
+The read-only planner combines the inventory with exact WinGet offers and dated vendor evidence. See [M2 commands and local verification](m2.md) for supported package schemes, the proxy tests and outstanding limitations.
 
-- [ ] Test exact WinGet lookup and installed-product correlation with redirected English and Chinese output. Verify support for version, scope, architecture, source, policy and proxy switches. Classify numeric process outcomes. Report absent WinGet registration separately. Distinguish provider limitations, vendor OS certification, release maintenance and catalog lag. Reject unsupported root or scope requests before invoking an installer.
-- [ ] Record redacted response fixtures for both vendor sources. Define expiration and review dates, test clock changes and validate the Temurin EOSL evidence process. Establish supported package-to-runtime comparisons.
-- [ ] Implement candidate filtering, desired majors, default selection, duplicate handling and explicit reasons for every proposed action or hold. Render dependent changes and unknown future paths.
-- [ ] Simulate empty configuration, only 17 and 21, a vendor override without an installation request, a duplicate LTS and feature major, and an unavailable target. On a fresh setup no unlisted major may appear, even if a newer GA exists. After enrollment, a later run may advance the track without reinstalling the original major.
-- [ ] Test both uniqueness modes, vendor priority, per-major overrides, unavailable explicit selections and migration suggestions. Switching modes must never silently remove an installation.
-- [ ] Preview `install`, `adopt`, `repair`, `update` and `maintain`. Keep all mutation paths disabled. Test policy failures, unreachable sources, missing agreements, pins and incomplete output.
+- [x] Test exact WinGet lookup and installed-product correlation with redirected English and Chinese output. Verify support for version, scope, architecture, source, policy and proxy switches. Classify numeric process outcomes. Report absent WinGet registration separately. Distinguish provider limitations, vendor OS certification, release maintenance and catalog lag. Reject unsupported root or scope requests before invoking an installer.
+- [x] Record redacted response fixtures for both vendor sources. Define expiration and review dates, test clock changes and validate the Temurin EOSL evidence process. Establish supported package-to-runtime comparisons.
+- [x] Implement candidate filtering, desired majors, default selection, duplicate handling and explicit reasons for every proposed action or hold. Render dependent changes and unknown future paths.
+- [x] Simulate empty configuration, only 17 and 21, a vendor override without an installation request, a duplicate LTS and feature major, and an unavailable target. On a fresh setup no unlisted major may appear, even if a newer GA exists. After enrollment, a later run may advance the track without reinstalling the original major.
+- [x] Test both uniqueness modes, vendor priority, per-major overrides, unavailable explicit selections and migration suggestions. Switching modes must never silently remove an installation.
+- [x] Preview `install`, `adopt`, `repair`, `update` and `maintain`. Keep all mutation paths disabled. Test policy failures, unreachable sources, missing agreements, pins and incomplete output.
 
-**Demonstration.** With simulated adoption the reference snapshot produces five patch candidates, an Oracle 21 warning, zero removals and default 27. Without simulated adoption it produces zero authorized upgrades. Replaying identical evidence produces identical actions. Confirm the requested proxy is used on both query paths and no direct fallback occurs.
+**Local results, 20 December 2026.** The live preview confirmed five newer packages, Oracle 21 catalog lag and zero authorized changes. Simulated adoption produced five patch actions, no removals and projected default Oracle 27. The same evidence produced identical actions. WinHTTP proxy rejection was tested on loopback. A test runner verified WinGet proxy arguments and failure behavior. A full proxy traffic trace remains deferred.
 
 **Decision point.** If the WinGet CLI cannot reliably identify offers or products for a supported client, retain read-only reporting for that case. Evaluate structured queries with equivalent proxy guarantees before enabling writes.
 
