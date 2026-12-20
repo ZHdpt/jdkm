@@ -1,0 +1,59 @@
+# zhdpt jdkm glossary
+
+These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadmap.md) records when each behavior becomes available.
+
+## JDK identity and support
+
+| Term | Meaning in jdkm |
+| --- | --- |
+| JDK | Java Development Kit. A local candidate needs a readable `release` file and both `java` and `javac`. A runtime-only JRE is outside scope. |
+| Distribution | A vendor's JDK build family. v1.0 recognizes Oracle JDK (`oracle`) and Eclipse Temurin from Adoptium (`temurin`). |
+| Major / feature release | The Java feature number, such as 8, 17 or 27. `1.8.0_504` belongs to major 8. |
+| Patch | A newer interim, update, patch or build within the same major and vendor. Pinning freezes automatic patch changes. |
+| Java version / runtime version | `JAVA_VERSION` identifies the Java release. `JAVA_RUNTIME_VERSION` or legacy `FULL_VERSION` can include the precise build. |
+| Package ID / package version | WinGet's distribution identifier and version. For example, `EclipseAdoptium.Temurin.21.JDK` package `21.0.13.102` corresponds to runtime `21.0.13.1+2`. Keep the two formats distinct. |
+| Product code | Windows Installer identifier for a particular installed product. It may change during an upgrade. |
+| GA / EA | Generally available / early access. Only GA releases qualify for installation. |
+| LTS | Long-term support designation. An LTS acquired through feature tracking stays managed after the next GA. |
+| EOL / EOSL | End of life / end of service life for a vendor's release line. Requires affirmative lifecycle evidence. A missing package or OS certification cannot establish EOL. |
+| Catalog lag | A vendor publishes an update ahead of the configured WinGet catalog. Report it without changing vendors. |
+| Qualification | Recorded test evidence for a specific OS, package, provider and operation. Vendor OS certification is a separate fact. |
+
+## Discovery and ownership
+
+| Term | Meaning in jdkm |
+| --- | --- |
+| Inventory | Read-only observations about packages, physical homes, aliases, environment and toolchains. |
+| Physical home | The actual JDK directory, identified independently of any links that lead to it. Multiple aliases can reach one installation. |
+| Adoption candidate | An existing, uniquely matched resource that can be offered for explicit enrollment. Discovery alone gives no authority to change it. |
+| Managed / unmanaged | A managed resource has a verified creation or adoption record. Package, link and XML ownership are independent. A resource without that evidence is unmanaged. |
+| Vendor-owned | A resource maintained by the installer, such as an Oracle per-major junction. Validate and reuse it. |
+| Conflict | Contradictory or ambiguous evidence, such as two homes sharing the configured uniqueness key. Hold affected changes for review. |
+| Uniqueness | `major` allows one managed installation per major. `vendor-major` allows one per distribution and major. |
+| Initialization | The first interactive review and recoverable commitment of selected ownership records in one invocation. Starting with no adoptions is valid. |
+| Configuration / state / journal | TOML describes desired behavior. Durable state records ownership and verified transitions. The journal records progress needed to recover an interrupted operation. |
+
+## Paths and Maven
+
+| Term | Meaning in jdkm |
+| --- | --- |
+| Major alias | A stable path such as `latest\jdk-17` under a vendor's root. Its physical target can change after a patch. |
+| Junction / symbolic link | Windows directory aliases. An adopted symbolic link may have a relative target. Validate the target and ownership before retargeting. |
+| Vendor current | `latest\jdk-current` under each vendor root, selecting that vendor's highest eligible managed major. |
+| System default | The selected JDK for machine `JAVA_HOME` and the first managed `Path` entry. The global `current` junction defaults to `%ProgramFiles%\zhdpt\jdkm\current`. |
+| Effective Java | The executable that the current process would resolve. It may differ from persisted machine settings or the configured selection. |
+| Maven toolchain | A `toolchains.xml` entry matching project requirements to a JDK home. Keep the stable major path and existing labels such as `1.8`. Maven's `current` metadata describes a running JVM. |
+| Maven scope | The user file under `.m2` by default, an installation's `conf` file or an explicit file. Inspect overlaps and manage only the selected file. |
+
+## Planning and maintenance
+
+| Term | Meaning in jdkm |
+| --- | --- |
+| Feature track | An explicitly configured starting major that can advance to the latest supported GA, including an LTS. |
+| Retention window | Time to keep an EOL non-LTS usable with its verified successor. Default seven days from the later of confirmed EOL and successful local verification. |
+| Retirement | Authorized removal of an eligible tracked non-LTS predecessor after revalidation. Expiry alone grants no removal authority. |
+| Protected / pinned | Protection blocks retirement and vendor replacement. Pinning additionally prevents automatic patching. |
+| Preview / apply | A preview describes changes without making them. `--apply` recomputes and executes authorized work within the requested scope. |
+| Update / maintain / repair | Update patches existing installations. Maintain also handles configured additions and feature transitions. Repair reconciles owned integrations without invoking installers. |
+| Schedule mode | Scheduling starts disabled. `check` reports, `patch` applies same-major updates, `maintain` adds feature transitions, and explicit `full` also permits eligible unattended retirement. |
+| Provider | A compiled-in implementation for a capability such as package delivery, lifecycle evidence or scheduling. |
