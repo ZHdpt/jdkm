@@ -1,10 +1,10 @@
 # zhdpt jdkm
 
-**0.2.0 development build · 20 December 2026 · Read-only through M2**
+**0.3.0 development build · 20 December 2026 · M3 local setup and repair**
 
-`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect local Oracle and Eclipse Temurin installations offline, compare WinGet offers against vendor releases and preview maintenance. The current build makes no package, ownership, environment or toolchain changes.
+`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Package installation, upgrades and removal remain disabled.
 
-## Try the read-only build
+## Start with read-only commands
 
 From a Windows x64 Rust development shell, follow the [build and verification guide](docs/m1.md) or run these commands with Cargo dependencies available.
 
@@ -17,7 +17,7 @@ cargo build --release --locked
 .\target\release\jdkm.exe maven doctor
 ```
 
-No setup or elevation is required to inspect a machine. All discovered resources remain unmanaged. To see which patches are available, run an online preview.
+No setup or elevation is required for inspection. Existing resources stay unmanaged until you explicitly adopt them. To see which patches are available, run an online preview.
 
 ```powershell
 .\target\release\jdkm.exe update
@@ -25,12 +25,13 @@ No setup or elevation is required to inspect a machine. All discovered resources
 .\target\release\jdkm.exe adopt --all --links --maven --offline
 ```
 
-The last command shows the resources eligible for adoption. Ownership begins in M3. The executable rejects `--apply`.
+The last command previews adoption. **Bare `jdkm` can now start an interactive setup review.** Read the [M3 operator guide](docs/m3.md) before using `--apply`. Machine writes are implemented but have not been qualified on a disposable Windows desktop.
 
 ## Project documents
 
 | Document | What it covers |
 | --- | --- |
+| [Local setup and repair](docs/m3.md) | Interactive ownership, default selection, Maven sync, recovery and test limitations |
 | [Catalog and previews](docs/m2.md) | Available commands, proxy settings, interpretation of results and local verification |
 | [Detailed design](docs/design.md) | CLI behavior, configuration, release selection, ownership, Windows integration and recovery |
 | [Development roadmap](docs/roadmap.md) | Delivery sequence, platform qualification and [release criteria](docs/roadmap.md#first-release-criteria) |
@@ -49,7 +50,7 @@ The last command shows the resources eligible for adoption. Ownership begins in 
 | [D5 · Automation](docs/design.md#maintenance-and-scheduling) | Preview by default. Scheduling is disabled until enabled and defaults to `patch`. Only explicit `full` enrollment authorizes unattended retirement after all retention and eligibility checks. |
 | [D6 · Platform](docs/design.md#platform-support-and-extensibility) | Ship a standalone `jdkm.exe` and a ZIP for both Windows targets. Use built-in Rust providers, default JDK directories and a portable planner. Defer custom installation paths and native Linux deployment. |
 
-## Planned first use in v1.0
+## First use
 
 On an existing machine, [automatic initialization](docs/design.md#automatic-initialization) offers a single review of detected JDKs, links and Maven entries. A matching resource stays unmanaged until selected. On a fresh machine, an empty profile requests no JDK installations.
 

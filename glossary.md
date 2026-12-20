@@ -33,6 +33,8 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Conflict | Contradictory or ambiguous evidence, such as two homes sharing the configured uniqueness key. Hold affected changes for review. |
 | Uniqueness | `major` allows one managed installation per major. `vendor-major` allows one per distribution and major. |
 | Initialization | The first interactive review and recoverable commitment of selected ownership records in one invocation. Starting with no adoptions is valid. |
+| Published revision | The transaction ID made visible by the last machine manifest write. It selects a specific user record for each Windows security identifier (SID). Staged records do not grant ownership. |
+| Repair journal | A private record of integration preconditions, intended results and XML fingerprints. A later writer resolves an interrupted repair before starting new work. |
 | Configuration / state / journal | TOML describes desired behavior. Durable state records ownership and verified transitions. The journal records progress needed to recover an interrupted operation. |
 
 ## Paths and Maven

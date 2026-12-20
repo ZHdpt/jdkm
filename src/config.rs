@@ -88,11 +88,23 @@ section!(Retention {
     pinned_majors: Vec<u32> = vec![],
 });
 
-section!(DefaultSelection {
-    strategy: DefaultStrategy = DefaultStrategy::Highest,
-    major: Option<u32> = None,
-    vendor: Option<String> = None,
-});
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DefaultSelection {
+    pub strategy: DefaultStrategy,
+    pub major: Option<u32>,
+    pub vendor: Option<String>,
+}
+
+impl Default for DefaultSelection {
+    fn default() -> Self {
+        Self {
+            strategy: DefaultStrategy::Highest,
+            major: None,
+            vendor: None,
+        }
+    }
+}
 
 section!(Environment {
     scope: String = "machine".into(),

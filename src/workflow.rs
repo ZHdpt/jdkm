@@ -1,0 +1,706 @@
+//! CLI orchestration for approval, setup and local maintenance.
+use super::Cli;
+use clap::Args;
+use serde_json::{Value, json};
+use std::io::{self, IsTerminal, Write};
+use zhdpt_jdkm::{
+    Diagnostic, Snapshot,
+    config::{Config, DefaultStrategy, Network},
+    host::{self, Host},
+    ownership::{self, Records},
+    plan::{Action, Intent, Plan},
+    platform,
+    repair::{self, Job, Support},
+    store::{Store, View},
+};
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("strategy").required(true).args(["major","highest","highest_lts","manual","reset"])))]
+pub struct Selection {
+    major: Option<u32>,
+    #[arg(long, requires = "major")]
+    vendor: Option<String>,
+    #[arg(long)]
+    highest: bool,
+    #[arg(long)]
+    highest_lts: bool,
+    #[arg(long)]
+    manual: bool,
+    #[arg(long)]
+    reset: bool,
+}
+
+impl Selection {
+    pub fn resolve(self, c: &Config) -> Result<Job, String> {
+        if self.reset {
+            return Ok(Job::Default(None));
+        }
+        let strategy = if self.major.is_some() {
+            DefaultStrategy::Fixed
+        } else if self.manual {
+            DefaultStrategy::Manual
+        } else if self.highest_lts {
+            DefaultStrategy::HighestLts
+        } else {
+            DefaultStrategy::Highest
+        };
+        ownership::default_rule(self.major, self.vendor, strategy, c)
+            .map(|rule| Job::Default(Some(rule)))
+    }
+}
+
+pub enum Local {
+    Setup,
+    Adopt(Intent),
+    Manage(Job),
+}
+impl Local {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Adopt(_) => "adopt",
+            Self::Manage(Job::Repair) => "repair",
+            Self::Manage(Job::Default(_)) => "default",
+            Self::Manage(Job::Sync) => "maven sync",
+        }
+    }
+}
+
+pub fn interactive(cli: &Cli) -> bool {
+    !cli.json && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+pub fn needs_setup() -> Result<bool, String> {
+    let view = ownership::live_store()?.read()?;
+    Ok(view.machine.is_none() || view.user.is_none())
+}
+
+fn all() -> Intent {
+    Intent::Adopt {
+        major: None,
+        vendor: None,
+        links: true,
+        maven: true,
+    }
+}
+
+fn read_choice(
+    input: &mut dyn io::BufRead,
+    out: &mut dyn Write,
+    p: &Plan,
+) -> Result<Vec<Action>, String> {
+    let mut chosen = vec![true; p.actions.len()];
+    let mut line = String::new();
+    let mut review = || -> io::Result<Option<Vec<Action>>> {
+        writeln!(
+            out,
+            "First setup. Approve ownership only. No packages, links, environment or XML will change during setup."
+        )?;
+        for w in &p.warnings {
+            writeln!(out, "  [{}] {}", w.code, w.message)?;
+        }
+        loop {
+            for (i, a) in p.actions.iter().enumerate() {
+                writeln!(
+                    out,
+                    "[{}] {:>2} {:<12} {} {}  {}",
+                    if chosen[i] { "x" } else { " " },
+                    i + 1,
+                    a.kind,
+                    a.target.vendor,
+                    a.target.major,
+                    a.path.as_deref().unwrap_or("-")
+                )?;
+            }
+            write!(
+                out,
+                "A adopt selected, E edit, S start empty, C cancel [C] > "
+            )?;
+            out.flush()?;
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                return Ok(None);
+            }
+            match line.trim().to_ascii_lowercase().as_str() {
+                "a" => {
+                    return Ok(Some(
+                        p.actions
+                            .iter()
+                            .zip(&chosen)
+                            .filter(|(_, yes)| **yes)
+                            .map(|(a, _)| a.clone())
+                            .collect(),
+                    ));
+                }
+                "e" => {
+                    write!(
+                        out,
+                        "Enter all row numbers to keep, separated by spaces. Include each required package > "
+                    )?;
+                    out.flush()?;
+                    line.clear();
+                    if input.read_line(&mut line)? == 0 {
+                        return Ok(None);
+                    }
+                    let mut selection = vec![false; chosen.len()];
+                    let valid = line.split_whitespace().all(|v| {
+                        if let Some(i) = v
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|x| x.checked_sub(1))
+                            .filter(|i| *i < selection.len())
+                        {
+                            selection[i] = true;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if valid
+                        && p.actions
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, a)| selection[*i] && a.kind != "adopt")
+                            .all(|(_, a)| {
+                                p.actions.iter().enumerate().all(|(i, b)| {
+                                    b.target != a.target || b.kind != "adopt" || selection[i]
+                                })
+                            })
+                    {
+                        chosen = selection;
+                    } else {
+                        writeln!(
+                            out,
+                            "Invalid selection or missing package. Prior selection retained."
+                        )?;
+                    }
+                }
+                "s" => return Ok(Some(vec![])),
+                "c" | "" => return Ok(None),
+                _ => writeln!(out, "Choose A, E, S or C.")?,
+            }
+        }
+    };
+    review()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Initialization cancelled. No ownership changes.".into())
+}
+
+type Failure = (u8, String);
+type ResultCode = Result<u8, Failure>;
+fn blocked(e: String) -> Failure {
+    (3, e)
+}
+fn failed(e: String) -> Failure {
+    (4, e)
+}
+fn invalid(e: String) -> Failure {
+    (2, e)
+}
+
+struct Context<'a> {
+    cli: &'a Cli,
+    profile: Config,
+    store: Store,
+    operation: &'static str,
+}
+
+impl Context<'_> {
+    fn lock(&self, h: &Host) -> Result<zhdpt_jdkm::store::Writer<'_>, Failure> {
+        platform::preflight(&self.profile, h, self.cli.config.as_deref()).map_err(blocked)?;
+        let lock = self.store.lock().map_err(blocked)?;
+        if super::load_config(self.cli.config.as_deref()).map_err(blocked)? != self.profile {
+            return Err(blocked("Configuration changed during review".into()));
+        }
+        repair::recover(&self.store, &lock).map_err(failed)?;
+        Ok(lock)
+    }
+
+    fn commit_selection(
+        &self,
+        view: &View,
+        old: &Records,
+        intent: &Intent,
+        initial: bool,
+    ) -> Result<Vec<Action>, Failure> {
+        let c = old.effective(&self.profile);
+        let h = host::capture().map_err(blocked)?;
+        let s = old.observe(&c, &h);
+        let mut p = old.adoption(&c, &s, intent);
+        // Retain the exact link kind and raw target as they were displayed.
+        // Rechecking only the resolved directory misses changes to relative links.
+        let shown_links = p
+            .actions
+            .iter()
+            .filter(|a| a.kind == "adopt-link")
+            .map(|a| {
+                let path = std::path::Path::new(a.path.as_deref().ok_or("Missing link path")?);
+                let j = s
+                    .jdks
+                    .iter()
+                    .find(|j| ownership::key(j) == a.target)
+                    .ok_or("Missing alias target")?;
+                zhdpt_jdkm::integrations::adopt(path, &j.home)
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(blocked)?;
+        if initial && view.machine.is_some() && self.operation != "adopt" {
+            // Another user initialized the machine. Only this user's XML is new.
+            p.actions.retain(|a| {
+                a.kind == "adopt-maven"
+                    && s.jdks
+                        .iter()
+                        .any(|j| j.managed && ownership::key(j) == a.target)
+            });
+        }
+        if !p.blockers.is_empty() {
+            return Err(blocked(p.blockers.join(". ")));
+        }
+        let selected = if initial {
+            platform::check_operator().map_err(blocked)?;
+            read_choice(&mut io::stdin().lock(), &mut io::stdout().lock(), &p).map_err(blocked)?
+        } else {
+            p.actions
+        };
+        let approval = old.selection(&c, &s, &selected).map_err(blocked)?;
+        let lock = self.lock(&h)?;
+        let fresh = old.observe(&c, &host::capture().map_err(blocked)?);
+        let rechecked = old.adoption(&c, &fresh, intent);
+        if !rechecked.blockers.is_empty()
+            || selected.iter().any(|a| !rechecked.actions.contains(a))
+            || approval
+                .machine
+                .links
+                .iter()
+                .any(|l| !old.machine.links.contains(l) && !shown_links.contains(l))
+            || approval != old.selection(&c, &fresh, &selected).map_err(blocked)?
+        {
+            return Err(blocked(
+                "Selection changed during review. Refresh the inventory.".into(),
+            ));
+        }
+        for j in fresh
+            .jdks
+            .iter()
+            .filter(|j| selected.iter().any(|a| a.target == ownership::key(j)))
+        {
+            platform::managed_home(&j.home).map_err(blocked)?;
+        }
+        publish_approval(|| approval.publish(&lock, view))?;
+        Ok(selected)
+    }
+
+    fn manage(&self, job: &Job, mut report: Value) -> ResultCode {
+        let h = host::capture().map_err(blocked)?;
+        let lock = if self.cli.apply {
+            Some(self.lock(&h)?)
+        } else {
+            None
+        };
+        let view = self.store.read().map_err(blocked)?;
+        let records = Records::decode(&view).map_err(blocked)?;
+        let mut c = records.effective(&self.profile);
+        if let Job::Default(rule) = job {
+            c.default = rule.clone().unwrap_or_else(|| self.profile.default.clone());
+        }
+        if let Some(url) = &self.cli.proxy {
+            c.network = Network {
+                mode: "proxy".into(),
+                url: Some(url.clone()),
+            };
+        }
+        if self.cli.no_proxy {
+            c.network = Network {
+                mode: "direct".into(),
+                url: None,
+            };
+        }
+        c.network.validate().map_err(invalid)?;
+        let s = records.observe(&c, &h);
+        let online = !self.cli.offline && *job != Job::Sync && s.jdks.iter().any(|j| j.managed);
+        let support = if online {
+            Support::fetch(&c, &s, super::now())
+        } else {
+            Support::default()
+        };
+        let (path, home) = if *job == Job::Sync || !s.jdks.iter().any(|j| j.managed) {
+            (String::new(), None)
+        } else {
+            zhdpt_jdkm::integrations::environment().map_err(blocked)?
+        };
+        let proposal = repair::propose(&c, &s, &records, job, &support, (&path, home.as_deref()))
+            .map_err(blocked)?;
+        if let Some(lock) = lock {
+            let rescan =
+                || -> Result<Snapshot, String> { Ok(records.observe(&c, &host::capture()?)) };
+            let fresh = rescan().map_err(blocked)?;
+            if fresh
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "ownership.package_conflict")
+            {
+                return Err(blocked("An owned product changed before repair".into()));
+            }
+            for j in fresh.jdks.iter().filter(|j| j.managed) {
+                platform::managed_home(&j.home).map_err(blocked)?;
+            }
+            repair::execute(&self.store, &lock, &view, &c, &proposal, &support, rescan)
+                .map_err(failed)?;
+        }
+        report["network"] = if online {
+            c.network.mode.as_str()
+        } else {
+            "offline"
+        }
+        .into();
+        report["projected_default"] = json!(proposal.selected);
+        report["actions"] = json!(
+            proposal
+                .actions
+                .iter()
+                .map(|a| json!({"kind":self.operation,"reason":a,
+            "outcome":if self.cli.apply{"verified"}else{"preview"}}))
+                .collect::<Vec<_>>()
+        );
+        report["warnings"] = json!(
+            proposal
+                .warnings
+                .iter()
+                .map(|w| Diagnostic::warning("integration", w))
+                .collect::<Vec<_>>()
+        );
+        write_report(self.cli, report)
+    }
+}
+
+fn write_report(cli: &Cli, r: Value) -> ResultCode {
+    let mut out = io::stdout().lock();
+    let code = r["exit_code"].as_u64().unwrap_or(4) as u8;
+    let mut show = || -> io::Result<()> {
+        if cli.json {
+            return writeln!(out, "{r}");
+        }
+        writeln!(
+            out,
+            "{} ({})",
+            r["operation"].as_str().unwrap_or("-"),
+            r["mode"].as_str().unwrap_or("-")
+        )?;
+        for a in r["actions"].as_array().into_iter().flatten() {
+            if let Some(path) = a["path"].as_str() {
+                writeln!(
+                    out,
+                    "{} {} {}  {path}",
+                    a["kind"].as_str().unwrap_or("-"),
+                    a["target"]["vendor"].as_str().unwrap_or("-"),
+                    a["target"]["major"]
+                )?;
+            } else {
+                writeln!(out, "{}", a["reason"].as_str().unwrap_or("-"))?;
+            }
+        }
+        if !r["projected_default"].is_null() {
+            writeln!(
+                out,
+                "Selected JDK  {} {}",
+                r["projected_default"]["vendor"].as_str().unwrap_or("-"),
+                r["projected_default"]["major"]
+            )?;
+        }
+        for d in r["warnings"].as_array().into_iter().flatten() {
+            writeln!(out, "WARN {}", d["message"].as_str().unwrap_or("-"))?;
+        }
+        for b in r["blockers"].as_array().into_iter().flatten() {
+            writeln!(out, "BLOCK {}", b.as_str().unwrap_or("-"))?;
+        }
+        writeln!(
+            out,
+            "{} actions. {}",
+            r["actions"].as_array().map_or(0, Vec::len),
+            if r["mode"] == "preview" {
+                "No changes made."
+            } else {
+                "Ownership and state verified."
+            }
+        )
+    };
+    super::output(show(), code)
+}
+
+/// Explicit zero-ownership provisioning. This can never erase prior state.
+pub fn empty(cli: &Cli, profile: Config) -> ResultCode {
+    if cli.proxy.is_some() || cli.no_proxy {
+        return Err(invalid("Empty setup uses no network".into()));
+    }
+    let store = ownership::live_store().map_err(blocked)?;
+    let view = store.read().map_err(blocked)?;
+    let existing = Records::decode(&view).map_err(blocked)?;
+    let mut report = super::header("setup", 0);
+    report["mode"] = if cli.apply { "apply" } else { "preview" }.into();
+    if view.machine.is_some() && view.user.is_some() {
+        report["warnings"] = json!([Diagnostic::warning(
+            "setup.complete",
+            "Already initialized. Existing ownership is unchanged."
+        )]);
+    } else {
+        if cli.apply {
+            let ctx = Context {
+                cli,
+                profile,
+                store,
+                operation: "setup",
+            };
+            let lock = ctx.lock(&host::capture().map_err(blocked)?)?;
+            publish_approval(|| existing.publish(&lock, &view))?;
+        }
+        report["actions"] = json!([{"kind":"initialize","reason":"Complete setup with no new adoptions","outcome":if cli.apply{"verified"}else{"preview"}}]);
+    }
+    write_report(cli, report)
+}
+
+pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
+    let name = local.name();
+    let local_only = matches!(
+        local,
+        Local::Adopt(_) | Local::Setup | Local::Manage(Job::Sync)
+    );
+    if (cli.offline || local_only) && (cli.proxy.is_some() || cli.no_proxy) {
+        return Err(invalid("Proxy switches require an online operation".into()));
+    }
+    if let Some(url) = &cli.proxy {
+        Network {
+            mode: "proxy".into(),
+            url: Some(url.clone()),
+        }
+        .validate()
+        .map_err(invalid)?;
+    }
+    if let Local::Adopt(ref intent) = local {
+        intent.validate(&profile).map_err(invalid)?;
+    }
+    let store = ownership::live_store().map_err(blocked)?;
+    let view = store.read().map_err(blocked)?;
+    let records = Records::decode(&view).map_err(blocked)?;
+    let first = view.machine.is_none() || view.user.is_none();
+    let ctx = Context {
+        cli,
+        profile,
+        store,
+        operation: name,
+    };
+    let apply = cli.apply || matches!(local, Local::Setup);
+    let mut report = super::header(name, 0);
+    report["mode"] = if apply { "apply" } else { "preview" }.into();
+    report["network"] = "offline".into();
+    report["offers"] = json!([]);
+    if let Local::Manage(job) = &local {
+        return after_setup(
+            apply && first,
+            interactive(cli),
+            || {
+                ctx.commit_selection(&view, &records, &all(), true)?;
+                eprintln!("Setup committed. Continuing the requested local operation.");
+                Ok(())
+            },
+            || ctx.manage(job, report),
+        );
+    }
+    if apply {
+        if first && !interactive(cli) {
+            return Err(initialization_required());
+        }
+        let intent = match &local {
+            Local::Adopt(a) => a,
+            _ => &all(),
+        };
+        let selected = ctx.commit_selection(&view, &records, intent, first)?;
+        report["actions"] = json!(
+            selected
+                .into_iter()
+                .map(|mut a| {
+                    a.outcome = "verified";
+                    a
+                })
+                .collect::<Vec<_>>()
+        );
+        return write_report(cli, report);
+    }
+    match local {
+        Local::Manage(_) => unreachable!(),
+        Local::Adopt(intent) => {
+            let c = records.effective(&ctx.profile);
+            let s = records.observe(&c, &host::capture().map_err(blocked)?);
+            let mut p = records.adoption(&c, &s, &intent);
+            p.warnings.extend(s.diagnostics.into_iter().filter(|d| {
+                d.code.starts_with("maven.")
+                    || d.code.starts_with("inventory.")
+                    || d.code.starts_with("registry.")
+            }));
+            if !p.blockers.is_empty() {
+                report["result"] = "blocked".into();
+                report["exit_code"] = 3.into();
+            }
+            report["actions"] = json!(p.actions);
+            report["warnings"] = json!(p.warnings);
+            report["blockers"] = json!(p.blockers);
+            write_report(cli, report)
+        }
+        Local::Setup => Err(blocked(
+            "Setup already completed in a concurrent invocation".into(),
+        )),
+    }
+}
+
+fn initialization_required() -> Failure {
+    blocked("initialization_required: launch jdkm interactively from an elevated terminal under the same account".into())
+}
+
+// The continuation is the caller's original operation and carries no extra
+// permissions. Setup releases the writer lock before the continuation runs.
+fn after_setup(
+    first: bool,
+    interactive: bool,
+    commit: impl FnOnce() -> Result<(), Failure>,
+    execute: impl FnOnce() -> ResultCode,
+) -> ResultCode {
+    if first {
+        if !interactive {
+            return Err(initialization_required());
+        }
+        commit()?;
+    }
+    execute()
+}
+
+/// Defer Ctrl+C only while publishing the approved transaction. Hard process
+/// termination is covered by the same on-disk recovery protocol.
+#[cfg(windows)]
+fn publish_approval(f: impl FnOnce() -> Result<(), String>) -> Result<(), Failure> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+    static STOP: AtomicBool = AtomicBool::new(false);
+    unsafe extern "system" fn handler(code: u32) -> i32 {
+        if matches!(code, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            STOP.store(true, Ordering::SeqCst);
+            1
+        } else {
+            0
+        }
+    }
+    struct Registration;
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            unsafe {
+                SetConsoleCtrlHandler(Some(handler), 0);
+            }
+        }
+    }
+    STOP.store(false, Ordering::SeqCst);
+    // SAFETY: the handler has static lifetime and only writes an atomic flag.
+    if unsafe { SetConsoleCtrlHandler(Some(handler), 1) } == 0 {
+        return Err(blocked(
+            "Cannot protect setup publication against cancellation".into(),
+        ));
+    }
+    let guard = Registration;
+    f().map_err(failed)?;
+    drop(guard);
+    if STOP.load(Ordering::SeqCst) {
+        return Err(blocked(
+            "Ownership committed. Further work cancelled.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn publish_approval(f: impl FnOnce() -> Result<(), String>) -> Result<(), Failure> {
+    f().map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::{StandIns, six_jdks};
+    #[test]
+    fn setup_hands_off_once_after_publication_and_stops_on_cancel() {
+        use std::cell::Cell;
+        let initialized = Cell::new(false);
+        let calls = Cell::new(0);
+        let commit = || {
+            assert!(!initialized.replace(true));
+            Ok(())
+        };
+        // Test the future maintain handoff with no package adapter.
+        let fake_maintain = || {
+            assert!(initialized.get());
+            calls.set(calls.get() + 1);
+            Ok(0)
+        };
+        assert_eq!(
+            after_setup(true, false, commit, fake_maintain),
+            Err(initialization_required())
+        );
+        assert!(
+            after_setup(
+                true,
+                true,
+                || Err(blocked("Cancelled".into())),
+                fake_maintain
+            )
+            .is_err()
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(after_setup(true, true, commit, fake_maintain), Ok(0));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(after_setup(false, false, commit, fake_maintain), Ok(0));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn review_owns_exactly_the_rows_selected_and_never_prompts_again_on_empty_commit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tools = StandIns::default();
+        let h = six_jdks(root.path(), &mut tools);
+        let mut c = Config::default();
+        c.links.root = root.path().join("current-root");
+        let store = Store {
+            machine: root.path().join("machine"),
+            user: root.path().join("private"),
+            sid: "test-id".into(),
+        };
+        let base = store.read().unwrap();
+        let old = Records::decode(&base).unwrap();
+        let s = old.observe(&c, &h);
+        let p = old.adoption(&c, &s, &all());
+        let review = |input: &str| read_choice(&mut input.as_bytes(), &mut vec![], &p);
+        for cancel in ["", "c\n", "\n", "E\n1\nC\n"] {
+            assert!(review(cancel).is_err());
+        }
+        assert_eq!(base, store.read().unwrap());
+        assert!(!store.machine.exists());
+        assert_eq!(review("A\n").unwrap().len(), 16);
+        let selected = review("E\n1\nA\n").unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].kind, "adopt");
+        let empty = review("S\n").unwrap();
+        assert!(empty.is_empty());
+        let writer = store.lock().unwrap();
+        old.selection(&c, &s, &empty)
+            .unwrap()
+            .publish(&writer, &base)
+            .unwrap();
+        let done = store.read().unwrap();
+        assert!(done.machine.is_some() && done.user.is_some());
+        assert!(
+            Records::decode(&done)
+                .unwrap()
+                .observe(&c, &h)
+                .jdks
+                .iter()
+                .all(|j| !j.managed)
+        );
+    }
+}

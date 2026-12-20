@@ -61,6 +61,13 @@ fn invalid_inputs_exit_two_before_inspection() {
         &["--config", "missing.toml", "--json", "list"][..],
         &["doctor", "--apply", "--json"],
         &["maintain", "--apply", "--json"],
+        &["setup", "--json"],
+        &["install", "21", "--apply", "--json"],
+        &["adopt", "--all", "--apply", "--dry-run", "--json"],
+        &["default", "--highest", "--manual", "--json"],
+        &["default", "--manual", "--vendor", "temurin", "--json"],
+        &["default", "0", "--json"],
+        &["maven", "sync", "--proxy", "http://proxy.invalid", "--json"],
         &["maintain", "--retire", "--json"],
         &["install", "0", "--json"],
         &["adopt", "--json"],
@@ -106,6 +113,8 @@ fn offline_previews_never_infer_state_or_request_a_package() {
         ("install 21", 3),
         ("adopt --all --links --maven", 0),
         ("repair", 0),
+        ("maven sync", 0),
+        ("default 17 --vendor temurin", 3),
         ("update", 0),
         ("maintain --dry-run", 0),
     ] {
@@ -114,6 +123,13 @@ fn offline_previews_never_infer_state_or_request_a_package() {
         let output = run(&args, tmp.path());
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         if cfg!(windows) {
+            // Even an empty synthetic Program Files root uses the actual
+            // machine registry. Restricted test accounts may have unreadable keys.
+            let incomplete = op.starts_with("adopt")
+                && result["warnings"].as_array().unwrap().iter().any(|d| {
+                    d["code"] == "registry.partial" || d["code"] == "registry.unavailable"
+                });
+            let expected = if incomplete { 3 } else { expected };
             assert_eq!(output.status.code(), Some(expected), "{op} {result}");
             assert_eq!(result["mode"], "preview");
             assert_eq!(result["exit_code"], expected);

@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use zhdpt_jdkm::{
     catalog::Catalog,
     config::{Config, Network},
-    host, inspect,
+    host, ownership,
     plan::{Intent, Plan, Planner},
 };
 
@@ -59,7 +59,7 @@ impl Request {
         }
     }
 
-    fn intent(self) -> Intent {
+    pub fn intent(self) -> Intent {
         match self {
             Self::Search {
                 major,
@@ -120,8 +120,8 @@ pub fn run(
         };
     }
     c.network.validate().map_err(|e| (2, e))?;
-    let snapshot = inspect(c, &host::capture().map_err(|e| (3, e))?);
-    let (keys, discover) = intent.queries(c, &snapshot, None);
+    let (snapshot, track, _) = ownership::inventory(c, &host::capture().map_err(|e| (3, e))?);
+    let (keys, discover) = intent.queries(c, &snapshot, track.as_ref());
     let online = !(offline || local || keys.is_empty() && discover.is_empty());
     let catalog = if online {
         Catalog::query(c, &snapshot.jdks, keys, &discover, super::now())
@@ -133,7 +133,7 @@ pub fn run(
         snapshot: &snapshot,
         catalog: &catalog,
         now: super::now(),
-        enrolled: None,
+        enrolled: track.as_ref(),
     }
     .preview(&intent);
     if !matches!(intent, Intent::Search { .. }) {
@@ -141,6 +141,7 @@ pub fn run(
             .extend(snapshot.diagnostics.into_iter().filter(|d| {
                 d.code.starts_with("registry.")
                     || d.code.starts_with("inventory.")
+                    || d.code.starts_with("ownership.")
                     || matches!(intent, Intent::Repair | Intent::Adopt { maven: true, .. })
                         && d.code.starts_with("maven.")
             }));

@@ -1,4 +1,4 @@
-//! Local inventory, catalog evidence and read-only maintenance previews.
+//! Local inventory, explicit ownership and repair, plus read-only package previews.
 use serde::Serialize;
 
 pub mod catalog;
@@ -6,12 +6,18 @@ pub mod config;
 mod discovery;
 pub mod environment;
 pub mod host;
+pub mod integrations;
 pub mod inventory;
 pub mod lifecycle;
 pub mod maven;
+pub mod ownership;
 pub mod paths;
 pub mod plan;
+pub mod platform;
 pub mod policy;
+pub mod repair;
+pub mod store;
+pub mod toolchains;
 pub mod transport;
 pub mod winget;
 

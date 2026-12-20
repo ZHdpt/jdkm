@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const DAY: u64 = 86_400;
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {
     pub major: u32,
     pub vendor: String,

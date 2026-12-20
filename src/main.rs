@@ -6,14 +6,17 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zhdpt_jdkm::{Snapshot, config::Config, host, inspect, paths};
+#[cfg(test)]
+use zhdpt_jdkm::inspect;
+use zhdpt_jdkm::{Snapshot, config::Config, host, ownership, paths, repair::Job};
 mod preview;
+mod workflow;
 
 #[derive(Parser)]
 #[command(
     name = "jdkm",
     version,
-    about = "zhdpt jdkm — Windows JDK inventory and maintenance previews (read-only)"
+    about = "zhdpt jdkm — Windows JDK inventory, adoption and repair. Package previews are read-only."
 )]
 struct Cli {
     /// Emit a versioned JSON result.
@@ -28,9 +31,12 @@ struct Cli {
     /// Require a direct connection on both query paths.
     #[arg(long, global = true, conflicts_with = "offline")]
     no_proxy: bool,
-    /// Explicitly request a preview. Changes are unavailable in this release.
+    /// Explicitly request a preview without setup or writes.
     #[arg(long, global = true)]
     dry_run: bool,
+    /// Apply local adoption, default, repair or Maven sync. Package actions remain disabled.
+    #[arg(long, global = true, conflicts_with = "dry_run")]
+    apply: bool,
     /// Read a local TOML profile instead of the machine configuration.
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
@@ -40,6 +46,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Explicitly initialize empty ownership on a provisioned desktop.
+    Setup {
+        /// Do not adopt any existing installation, alias or Maven entry.
+        #[arg(long, required = true)]
+        empty: bool,
+    },
+    /// Select a managed default or reset the saved selection.
+    Default(workflow::Selection),
     #[command(flatten)]
     Preview(preview::Request),
     /// Show installed Oracle and Temurin JDKs and local registration evidence.
@@ -57,6 +71,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum MavenCommand {
+    /// Preview or synchronize owned toolchains and missing entries.
+    Sync,
     /// List toolchains in local Maven configuration files.
     List,
     /// Explain conflicting or unverified toolchains.
@@ -66,6 +82,11 @@ enum MavenCommand {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Setup { .. } => "setup",
+            Self::Default(_) => "default",
+            Self::Maven {
+                command: MavenCommand::Sync,
+            } => "maven sync",
             Self::Preview(req) => req.name(),
             Self::List => "list",
             Self::Current => "current",
@@ -138,13 +159,14 @@ fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
         .diagnostics
         .iter()
         .filter(|d| match command {
-            Command::Preview(_) => false,
+            Command::Preview(_) | Command::Default(_) | Command::Setup { .. } => false,
             Command::Doctor => true,
             Command::List | Command::Current => !d.code.starts_with("maven."),
             Command::Maven { .. } => {
                 d.code.starts_with("maven.")
                     || d.code.starts_with("inventory.")
                     || d.code.starts_with("registry.")
+                    || d.code.starts_with("ownership.")
             }
         })
         .collect();
@@ -184,7 +206,7 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
                 j.major,
                 j.vendor,
                 j.version,
-                j.status,
+                if j.managed { "managed" } else { &j.status },
                 if j.alias_valid { "valid" } else { "invalid" },
                 j.home.display()
             )?;
@@ -218,6 +240,13 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
                 current.fixed_vendor.as_deref().unwrap_or("")
             )?;
         }
+        writeln!(
+            out,
+            "Selection source   {}",
+            report["current"]["policy_source"]
+                .as_str()
+                .unwrap_or("profile")
+        )?;
         for (label, value) in [
             ("Machine JAVA_HOME", &current.machine_java_home),
             ("User JAVA_HOME", &current.user_java_home),
@@ -243,7 +272,7 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
         if current.local_candidate.is_some() {
             writeln!(
                 out,
-                "Candidate is based on local evidence only. Ownership and vendor support are unverified."
+                "The local candidate uses inventory evidence only. It does not change the default."
             )?;
         }
     }
@@ -300,9 +329,44 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
     Ok(())
 }
 
-fn run(cli: Cli) -> Result<u8, (u8, String)> {
+fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
     let mut config = load_config(cli.config.as_deref()).map_err(|msg| (2, msg))?;
-    let command = cli.command.unwrap_or(Command::List);
+    if cli.command.is_none()
+        && workflow::interactive(&cli)
+        && !cli.dry_run
+        && !cli.apply
+        && !cli.offline
+        && cli.proxy.is_none()
+        && !cli.no_proxy
+        && cli.config.is_none()
+        && workflow::needs_setup().map_err(|e| (3, e))?
+    {
+        return workflow::run(&cli, config, workflow::Local::Setup);
+    }
+    let command = cli.command.take().unwrap_or(Command::List);
+    match command {
+        Command::Setup { empty: true } => return workflow::empty(&cli, config),
+        Command::Default(args) => {
+            let job = args.resolve(&config).map_err(|m| (2, m))?;
+            return workflow::run(&cli, config, workflow::Local::Manage(job));
+        }
+        Command::Maven {
+            command: MavenCommand::Sync,
+        } => return workflow::run(&cli, config, workflow::Local::Manage(Job::Sync)),
+        Command::Preview(preview::Request::Repair) => {
+            return workflow::run(&cli, config, workflow::Local::Manage(Job::Repair));
+        }
+        Command::Preview(req @ preview::Request::Adopt { .. }) => {
+            return workflow::run(&cli, config, workflow::Local::Adopt(req.intent()));
+        }
+        _ => {}
+    }
+    if cli.apply {
+        return Err((
+            2,
+            "--apply is available only for adopt, default, repair and maven sync".into(),
+        ));
+    }
     if let Command::Preview(req) = command {
         return preview::run(
             req,
@@ -317,13 +381,16 @@ fn run(cli: Cli) -> Result<u8, (u8, String)> {
         return Err((2,"Inventory commands are always local. Proxy and preview switches apply to catalog operations.".into()));
     }
     let machine = host::capture().map_err(|msg| (3, msg))?;
-    let snapshot = inspect(&config, &machine);
-    let result = report(&command, &snapshot).map_err(|_| {
+    let (snapshot, _, saved) = ownership::inventory(&mut config, &machine);
+    let mut result = report(&command, &snapshot).map_err(|_| {
         (
             4,
             "Cannot encode inventory. A local path contains invalid Unicode.".into(),
         )
     })?;
+    if let Some(current) = result.get_mut("current") {
+        current["policy_source"] = if saved { "state" } else { "profile" }.into();
+    }
     let mut out = io::stdout().lock();
     let printed = if cli.json {
         writeln!(out, "{result}")
@@ -346,6 +413,21 @@ fn output(printed: io::Result<()>, code: u8) -> Result<u8, (u8, String)> {
 fn fail(json: bool, operation: &str, code: u8, message: String) -> ExitCode {
     if json {
         let mut result = header(operation, code);
+        if code >= 3 && matches!(operation, "default" | "adopt" | "repair" | "maven sync") {
+            if env::args_os().any(|a| a == "--offline")
+                || matches!(operation, "adopt" | "maven sync")
+            {
+                result["network"] = "offline".into();
+            }
+            result["offers"] = json!([]);
+            result["projected_default"] = Value::Null;
+            result["mode"] = if env::args_os().any(|a| a == "--apply") {
+                "apply"
+            } else {
+                "preview"
+            }
+            .into();
+        }
         result["blockers"] = json!([message]);
         let _ = writeln!(io::stdout(), "{result}");
     } else {

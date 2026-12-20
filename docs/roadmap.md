@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete with local evidence · M3–M6 pending**
+**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3 implemented with local tests · M4–M6 pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -64,16 +64,20 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 ## M3 · Repair an existing installation safely
 
-- [ ] Introduce versioned ownership records, explicit adoption, a machine lock, journal, backup and interruption recovery. Validate the initiating user, privileged operations and protected storage.
-- [ ] Verify first interactive launch with selected adoption, intentional empty setup and cancellation. Use a fake executor to verify the handoff from first-run setup to `maintain --apply` without invoking a real installer. A subsequent launch must skip completed setup even with zero managed packages. Check that read-only commands and unattended tasks never start an interactive setup.
-- [ ] Interrupt setup before and after publishing the transaction ID, start competing initializers and change an entry during review. Verify that readers see only a complete approved selection. Test damaged state and a second Windows user without re-adopting machine packages.
-- [ ] Exercise [first-run ownership](design.md#first-run-and-ownership). Adopt only Temurin 17 without `--maven` and verify zero managed entries. Apply explicit XML adoption for 17, restart and verify exactly one managed entry, unchanged XML and five unmanaged entries. Test link adoption independently.
-- [ ] Test a fresh generated entry, an identical foreign entry, duplicate candidates, reordered XML, a different profile, a moved file, a changed managed field, missing state and interruption between XML verification and state persistence. Never take ownership by inference or generate duplicates.
-- [ ] Implement the global junction and both vendor aliases, all four selection strategies, D1 tie-breaking, environment notification and fresh-process resolution. Exercise adoption of the existing relative Oracle link and creation of the missing Temurin link.
-- [ ] Build the XML editor independently with byte-preservation fixtures. Cover both Maven scopes, custom paths, vendor labels, existing custom fields, conflicts and user overrides. Cover extended and minimal generation, omission of `current` and `env` for new entries, backups, automatic sync and all three independent Maven commands.
-- [ ] Integrate the changes under `repair --apply`. Require matching preconditions and rescan after each operation. Never invoke WinGet mutations during repair. Verify that manual defaults remain valid or the operation is deferred. Disabling sync or changing the Maven file must preserve outstanding references.
+- [x] Introduce versioned ownership records, explicit adoption, a machine lock, journal, backup and interruption recovery. Validate the initiating user, privileged operations and protected storage.
+- [x] Use simulated input to exercise selected adoption, intentional empty setup and cancellation. Use a fake executor to verify the handoff from first-run setup to `maintain --apply` without invoking a real installer. A subsequent launch must skip completed setup even with zero managed packages. Check that read-only commands and unattended tasks never start an interactive setup.
+- [x] Interrupt setup before and after publishing the transaction ID, start competing initializers and change an entry during review. Verify that readers see only a complete approved selection. Test damaged state and a second Windows user without re-adopting machine packages.
+- [x] Exercise [first-run ownership](design.md#first-run-and-ownership). Adopt only Temurin 17 without `--maven` and verify zero managed entries. Apply explicit XML adoption for 17, restart and verify exactly one managed entry, unchanged XML and five unmanaged entries. Test link adoption independently.
+- [x] Test a fresh generated entry, an identical foreign entry, duplicate candidates, reordered XML, a different profile, a moved file, a changed managed field, missing state and interruption between XML verification and state persistence. Never take ownership by inference or generate duplicates.
+- [x] Implement the global junction and both vendor aliases, all four selection strategies, D1 tie-breaking, environment notification and fresh-process resolution. Exercise adoption of the fixture Oracle link and creation of the missing Temurin link.
+- [x] Build the XML editor independently with byte-preservation fixtures. Cover both Maven scopes, custom paths, vendor labels, existing custom fields, conflicts and user overrides. Cover extended and minimal generation, omission of `current` and `env` for new entries, backups, automatic sync and all three independent Maven commands.
+- [x] Integrate the changes under `repair --apply`. Require matching preconditions and rescan after each operation. Never invoke WinGet mutations during repair. Verify that manual defaults remain valid or the operation is deferred. Disabling sync or changing the Maven file must preserve outstanding references.
 
-**Demonstration.** In an isolated Windows VM, launch `jdkm` once and approve the six JDKs and matched Maven entries in one review. Verify that setup leaves existing XML, JDKs and environment unchanged. Select Temurin 11 and verify the global junction follows it while the Oracle and Temurin aliases still resolve to 27 and 17 respectively. Restore highest-major selection. Disturb one owned alias and PATH order, then repair both. Compile a small Maven project using a selected older toolchain while a fresh shell runs the highest managed major. A second repair produces zero writes. A concurrent edit survives.
+**Local scope.** Checked items cover implementation, isolated fixtures and the [M3 verification results](m3.md#verification). The registry was simulated. A real offline Maven build ran on Oracle 27 and compiled with Temurin 17 using a generated temporary toolchain. Machine writes and the full elevated sequence remain unqualified.
+
+- [ ] Run the following desktop demonstration when an isolated machine is available. This is deferred under the reduced test scope.
+
+**Deferred demonstration.** In an isolated Windows VM, launch `jdkm` once and approve the six JDKs and matched Maven entries in one review. Verify that setup leaves existing XML, JDKs and environment unchanged. Select Temurin 11 and verify the global junction follows it while the Oracle and Temurin aliases still resolve to 27 and 17 respectively. Restore highest-major selection. Disturb one owned alias and PATH order, then repair both. Compile a small Maven project using a selected older toolchain while a fresh shell runs the highest managed major. A second repair produces zero writes. A concurrent edit survives.
 
 ## M4 · Deliver same-major updates
 

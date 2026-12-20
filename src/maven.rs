@@ -16,6 +16,10 @@ pub struct MavenReport {
     pub entries: Vec<Toolchain>,
     pub managed_count: usize,
     pub diagnostics: Vec<Diagnostic>,
+    // Protect against a new shadowing entry in another scope between the
+    // inventory scan and publication. Capture absence as well as content.
+    #[serde(skip)]
+    pub other_inputs: BTreeMap<PathBuf, Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,16 +105,35 @@ pub fn inspect(
             scope
         };
         let text = match read_xml(&path) {
-            Ok(text) => text,
+            Ok(text) => {
+                if !selected {
+                    match crate::store::fingerprint(text.as_bytes()) {
+                        Ok(digest) => {
+                            report.other_inputs.insert(path.clone(), Some(digest));
+                        }
+                        Err(reason) => report
+                            .diagnostics
+                            .push(Diagnostic::warning("maven.scope_unavailable", reason)),
+                    }
+                }
+                text
+            }
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
                     && !(selected && settings.target == "file") =>
             {
+                if !selected {
+                    report.other_inputs.insert(path, None);
+                }
                 continue;
             }
             Err(error) => {
                 report.diagnostics.push(Diagnostic::warning(
-                    "maven.read",
+                    if selected {
+                        "maven.read"
+                    } else {
+                        "maven.scope_unavailable"
+                    },
                     format!("Cannot read {}: {error}", path.display()),
                 ));
                 continue;
@@ -134,16 +157,17 @@ pub fn inspect(
     report
 }
 
-fn read_xml(path: &Path) -> io::Result<String> {
-    const LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) const XML_LIMIT: usize = 4 * 1024 * 1024;
+
+pub(crate) fn read_xml(path: &Path) -> io::Result<String> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
     let mut text = String::new();
     if fs::File::open(path)?
-        .take(LIMIT as u64 + 1)
+        .take(XML_LIMIT as u64 + 1)
         .read_to_string(&mut text)?
-        > LIMIT
+        > XML_LIMIT
     {
         return Err(io::Error::other("toolchains file exceeds 4 MiB"));
     }
@@ -151,7 +175,10 @@ fn read_xml(path: &Path) -> io::Result<String> {
 }
 
 // Only direct children in the root namespace are Maven fields.
-fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Result<Option<Node<'a, 'i>>, &'static str> {
+pub(crate) fn child<'a, 'i>(
+    node: Node<'a, 'i>,
+    name: &str,
+) -> Result<Option<Node<'a, 'i>>, &'static str> {
     let mut children = node.children().filter(|n| {
         n.has_tag_name(name) && n.tag_name().namespace() == node.tag_name().namespace()
     });
@@ -162,7 +189,7 @@ fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Result<Option<Node<'a, 'i>>,
     Ok(first)
 }
 
-fn value(node: Option<Node<'_, '_>>, name: &str) -> Result<String, &'static str> {
+pub(crate) fn value(node: Option<Node<'_, '_>>, name: &str) -> Result<String, &'static str> {
     let Some(node) = node else {
         return Ok(String::new());
     };
@@ -181,6 +208,13 @@ fn value(node: Option<Node<'_, '_>>, name: &str) -> Result<String, &'static str>
 }
 
 fn parse(text: &str, scope: &str) -> Result<Vec<Toolchain>, &'static str> {
+    Ok(entries(&document(text)?, scope)?
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect())
+}
+
+pub(crate) fn document(text: &str) -> Result<Document<'_>, &'static str> {
     let options = ParsingOptions {
         allow_dtd: false,
         nodes_limit: 100_000,
@@ -213,6 +247,16 @@ fn parse(text: &str, scope: &str) -> Result<Vec<Toolchain>, &'static str> {
     {
         return Err("unexpected Maven toolchains root or namespace");
     }
+    Ok(doc)
+}
+
+// Use the same nodes and field rules for inventory and byte-preserving edits.
+pub(crate) fn entries<'a, 'i>(
+    doc: &'a Document<'i>,
+    scope: &str,
+) -> Result<Vec<(Node<'a, 'i>, Toolchain)>, &'static str> {
+    let root = doc.root_element();
+    let namespace = root.tag_name().namespace();
     let mut entries = Vec::new();
     for node in root
         .children()
@@ -223,20 +267,23 @@ fn parse(text: &str, scope: &str) -> Result<Vec<Toolchain>, &'static str> {
         }
         let provides = child(node, "provides")?;
         let runtime = value(provides, "runtime.version")?;
-        entries.push(Toolchain {
-            scope: scope.into(),
-            version: value(provides, "version")?,
-            vendor: value(provides, "vendor")?,
-            current: value(provides, "current")?.eq_ignore_ascii_case("true"),
-            home: value(child(node, "configuration")?, "jdkHome")?.into(),
-            runtime_version: (!runtime.is_empty()).then_some(runtime),
-            status: "unmanaged".into(),
-        });
+        entries.push((
+            node,
+            Toolchain {
+                scope: scope.into(),
+                version: value(provides, "version")?,
+                vendor: value(provides, "vendor")?,
+                current: value(provides, "current")?.eq_ignore_ascii_case("true"),
+                home: value(child(node, "configuration")?, "jdkHome")?.into(),
+                runtime_version: (!runtime.is_empty()).then_some(runtime),
+                status: "unmanaged".into(),
+            },
+        ));
     }
     Ok(entries)
 }
 
-fn major(version: &str, java8_label: &str) -> Option<u32> {
+pub(crate) fn major(version: &str, java8_label: &str) -> Option<u32> {
     if version == "1.8" || version == java8_label {
         return Some(8);
     }

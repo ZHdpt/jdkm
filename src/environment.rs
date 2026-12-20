@@ -20,7 +20,7 @@ pub struct Current {
     pub strategy: DefaultStrategy,
     pub fixed_major: Option<u32>,
     pub fixed_vendor: Option<String>,
-    /// Local projection only. M1 has no lifecycle feed or ownership state.
+    /// Local inventory projection, independent of the verified system default.
     pub local_candidate: Option<PathBuf>,
     pub machine_java_home: Option<PathBuf>,
     pub user_java_home: Option<PathBuf>,

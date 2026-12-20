@@ -1,9 +1,9 @@
 [package]
 name = "zhdpt-jdkm"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Read-only Windows JDK inventory, catalog and maintenance previews"
+description = "Windows JDK inventory, adoption, environment repair and Maven toolchains"
 publish = false
 
 [[bin]]
@@ -24,6 +24,19 @@ windows-sys = { version = "0.61", features = [
     "Win32_Networking_WinHttp",
     "Win32_Foundation",
     "Win32_Storage_Packaging_Appx",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_System_Environment",
+    "Win32_System_Console",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
 ] }
 
 [dev-dependencies]
