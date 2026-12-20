@@ -1,11 +1,11 @@
 //! Transaction boundary for M3. No package operation is reachable from here.
 use crate::{
     Snapshot,
-    catalog::Key,
+    catalog::{Catalog, Key},
     config::{Config, DefaultSelection, DefaultStrategy},
     integrations::{self, Changes},
     inventory::Jdk,
-    lifecycle::Feed,
+    lifecycle::{Feed, Status},
     ownership::{Records, key},
     platform, policy,
     store::{self, Store, View, Writer},
@@ -30,10 +30,26 @@ pub enum Job {
 #[derive(Default)]
 pub struct Support {
     pub lines: BTreeMap<Key, bool>,
+    pub ended: BTreeMap<Key, u64>,
     pub warnings: Vec<String>,
 }
 
 impl Support {
+    pub fn from_catalog(catalog: &Catalog, now: u64) -> Self {
+        let mut result = Self::default();
+        for k in catalog.entries.keys() {
+            if let Ok(e) = catalog.get(k, now) {
+                result.lines.insert(k.clone(), e.lts);
+            }
+        }
+        for (k, end) in &catalog.ended {
+            if catalog.is_ended(k, now) {
+                result.ended.insert(k.clone(), *end);
+            }
+        }
+        result
+    }
+
     /// Only vendor lifecycle evidence is needed to choose an existing JDK.
     /// A repair never invokes WinGet, even if the network is available.
     pub fn fetch(c: &Config, s: &Snapshot, now: u64) -> Self {
@@ -55,9 +71,12 @@ impl Support {
                 }
             };
             for j in jdks {
-                match feed.line(j.major) {
-                    Ok(line) => {
+                match feed.status(j.major) {
+                    Ok(Status::Supported(line)) => {
                         result.lines.insert(key(j), line.lts);
+                    }
+                    Ok(Status::Ended(end)) => {
+                        result.ended.insert(key(j), end);
                     }
                     Err(e) => result.warnings.push(format!("{v} {}: {e}", j.major)),
                 }
@@ -68,6 +87,16 @@ impl Support {
     pub fn lts(&self) -> BTreeMap<u32, bool> {
         self.lines.iter().map(|(k, v)| (k.major, *v)).collect()
     }
+
+    fn known(&self, j: &Jdk) -> bool {
+        let k = key(j);
+        j.status == "candidate"
+            && if self.ended.contains_key(&k) {
+                !self.lines.contains_key(&k) && !policy::designated_lts(j)
+            } else {
+                self.lines.contains_key(&k)
+            }
+    }
 }
 
 fn choose<'a>(
@@ -77,17 +106,27 @@ fn choose<'a>(
     job: &Job,
     support: &Support,
 ) -> Checked<(Option<&'a Jdk>, Vec<&'a Jdk>)> {
-    let all_known = managed.iter().all(|j| support.lines.contains_key(&key(j)));
-    let resolved = if c.default.strategy == DefaultStrategy::Manual {
-        None
-    } else if all_known {
-        policy::select_default(c, managed.iter().copied(), |j| support.lines[&key(j)])
-    } else if matches!(job, Job::Repair) {
-        // Restore an already approved selection even if a feed is unavailable.
+    let eligible = || {
         managed
             .iter()
             .copied()
-            .find(|j| state.machine.active.as_ref() == Some(&key(j)))
+            .filter(|j| support.lines.contains_key(&key(j)))
+    };
+    // Before the successor is actually installed, unrelated patch actions
+    // must not move an existing tracked default back to an older LTS.
+    let waiting = state.machine.track.as_ref().filter(|track| {
+        support.ended.contains_key(track)
+            && !eligible().any(|j| j.vendor == track.vendor && j.major > track.major)
+    });
+    let active = state.machine.active.as_ref();
+    let preserve = waiting.is_some() && waiting == active && matches!(job, Job::Repair);
+    let resolved = if c.default.strategy == DefaultStrategy::Manual {
+        None
+    } else if !preserve && managed.iter().all(|j| support.known(j)) {
+        policy::select_default(c, eligible(), |j| support.lines[&key(j)])
+    } else if matches!(job, Job::Repair) {
+        // Restore an already approved selection even if a feed is unavailable.
+        managed.iter().copied().find(|j| active == Some(&key(j)))
     } else {
         None
     };
@@ -105,8 +144,13 @@ fn choose<'a>(
                 .copied()
                 .filter(|j| &j.vendor == vendor)
                 .collect();
-            let selected = if choices.iter().all(|j| support.lines.contains_key(&key(j))) {
-                choices.into_iter().max_by_key(|j| j.major)
+            let preserve_vendor = waiting.is_some_and(|track| {
+                &track.vendor == vendor && state.machine.vendor_defaults.contains(track)
+            });
+            let selected = if !preserve_vendor && choices.iter().all(|j| support.known(j)) {
+                eligible()
+                    .filter(|j| &j.vendor == vendor)
+                    .max_by_key(|j| j.major)
             } else {
                 choices
                     .into_iter()
@@ -176,6 +220,14 @@ pub fn propose(
     }
     if !matches!(job, Job::Sync) {
         let (selected, vendors) = choose(c, &managed, old, job, support)?;
+        if let Some(j) = selected
+            && support.ended.contains_key(&key(j))
+        {
+            report.warnings.push(format!(
+                "{} {} is unsupported. Preserving the existing default until its successor is verified.",
+                j.vendor, j.major
+            ));
+        }
         if selected.is_none() && c.default.strategy != DefaultStrategy::Manual {
             report
                 .warnings

@@ -17,7 +17,9 @@ use std::{
 };
 
 mod publish;
+mod retire;
 pub use publish::apply;
+pub use retire::{RetirementXml, retire, undo_retirement};
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +35,10 @@ pub struct Record {
     // Only fields actually adopted or emitted belong to this record.
     pub runtime_version: Option<String>,
     pub lts: Option<String>,
+    // Retirement removes the entire node, including unowned fields. It needs
+    // stronger evidence than a synchronization of owned text values.
+    #[serde(default)]
+    pub entry_digest: Option<String>,
 }
 
 #[derive(Debug)]
@@ -188,6 +194,7 @@ pub fn adopt(c: &Config, s: &Snapshot, j: &Jdk) -> Result<Record, String> {
         } else {
             None
         },
+        entry_digest: Some(crate::store::fingerprint(&text.as_bytes()[node.range()])?),
     })
 }
 
@@ -346,6 +353,7 @@ pub fn plan(
     let mut warnings = Vec::new();
     let mut changes = Vec::new();
     let mut targets = Vec::new();
+    let mut unchanged_entries = Vec::new();
     for (i, r) in records.iter_mut().enumerate() {
         let j = s
             .jdks
@@ -361,6 +369,8 @@ pub fn plan(
         binding(r, c, s, j, file)?;
         let row = &rows[locate(&rows, j, c)?];
         check_row(r, row)?;
+        let digest = crate::store::fingerprint(&text.as_bytes()[row.0.range()])?;
+        unchanged_entries.push(r.entry_digest.as_ref() == Some(&digest));
         targets.push((j.alias.clone(), j.home.clone()));
         if row.1.current || field(row.0, "env")?.is_some() {
             warnings.push(format!(
@@ -430,6 +440,7 @@ pub fn plan(
             } else {
                 None
             },
+            entry_digest: None,
         });
         targets.push((j.alias.clone(), j.home.clone()));
     }
@@ -451,13 +462,19 @@ pub fn plan(
     if !after.is_empty() {
         let staged = maven::document(&after)?;
         let rows = maven::entries(&staged, &c.maven.target)?;
-        for r in &records {
+        for (i, r) in records.iter_mut().enumerate() {
             let j = s
                 .jdks
                 .iter()
                 .find(|j| same_path(&j.alias, &r.alias))
                 .ok_or("Missing verified alias")?;
-            check_row(r, &rows[locate(&rows, j, c)?])?;
+            let row = &rows[locate(&rows, j, c)?];
+            check_row(r, row)?;
+            // Never silently approve a legacy record or someone else's new
+            // custom fields just because we updated an owned version label.
+            if i >= owned.len() || unchanged_entries[i] {
+                r.entry_digest = Some(crate::store::fingerprint(&after.as_bytes()[row.0.range()])?);
+            }
         }
     }
     Ok(Edit {

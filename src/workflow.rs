@@ -453,7 +453,19 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
 
 /// Run first-use review before taking the package lock. The track captured
 /// here predates any inline adoption, so a first request cannot jump majors.
-pub fn packages(cli: &Cli, profile: Config, name: &'static str, intent: Intent) -> ResultCode {
+pub fn packages(
+    cli: &Cli,
+    profile: Config,
+    name: &'static str,
+    intent: Intent,
+    retire: bool,
+) -> ResultCode {
+    use zhdpt_jdkm::packages::{Authority, Retirement};
+    if retire && !interactive(cli) {
+        return Err(invalid(
+            "Retirement requires a separate review in an interactive console".into(),
+        ));
+    }
     if cli.offline {
         return Err(invalid(
             "Package changes require current vendor and WinGet evidence".into(),
@@ -499,6 +511,19 @@ pub fn packages(cli: &Cli, profile: Config, name: &'static str, intent: Intent) 
                 &c,
                 &intent,
                 records.machine.track.as_ref(),
+                &Authority {
+                    check: &|| {
+                        if super::load_config(cli.config.as_deref())? != ctx.profile {
+                            return Err("Profile changed after review".into());
+                        }
+                        Ok(())
+                    },
+                    retirement: if retire {
+                        Retirement::Interactive(&confirm_removal)
+                    } else {
+                        Retirement::Disabled
+                    },
+                },
             )
             .map_err(blocked)?;
             let mut result = super::header(name, r.exit_code);
@@ -513,6 +538,21 @@ pub fn packages(cli: &Cli, profile: Config, name: &'static str, intent: Intent) 
             write_report(cli, result)
         },
     )
+}
+
+fn confirm_removal(description: &str) -> Result<bool, String> {
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "{description}\nType RETIRE to confirm this product and its listed resources."
+    )
+    .map_err(|e| e.to_string())?;
+    out.flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    Ok(answer.trim() == "RETIRE")
 }
 
 /// Explicit zero-ownership provisioning. This can never erase prior state.

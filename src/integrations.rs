@@ -22,7 +22,9 @@ mod portable;
 use portable as platform;
 mod installer;
 mod links;
+mod retire;
 pub use installer::{OriginalEnvironment, capture_environment, restore_environment};
+pub use retire::{AliasRetirement, remove_owned};
 
 type Id = (u64, u64);
 

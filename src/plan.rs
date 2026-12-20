@@ -35,7 +35,7 @@ fn key(j: &Jdk) -> Key {
 
 // The profile's feature_vendor is a fallback for the seed. A per-major
 // override wins on first use, and cannot switch the vendor after enrollment.
-fn seed_vendor(c: &Config, seed: u32) -> Option<&str> {
+pub(crate) fn seed_vendor(c: &Config, seed: u32) -> Option<&str> {
     c.distribution
         .overrides
         .get(&seed.to_string())
@@ -212,8 +212,7 @@ impl Plan {
     }
 }
 
-/// Enrollment comes from previously verified state. The M2 executable always
-/// passes None. Only deterministic tests project an established track.
+/// Enrollment comes from previously verified state at invocation start.
 pub struct Planner<'a> {
     pub config: &'a Config,
     pub snapshot: &'a Snapshot,
@@ -223,6 +222,22 @@ pub struct Planner<'a> {
 }
 
 impl Planner<'_> {
+    /// Reuse the preview's feature policy after checking its blockers. A seed
+    /// adopted or installed in this invocation cannot also advance the track.
+    pub fn feature(&self) -> Result<Option<Key>, String> {
+        let Some(active) = self.enrolled else {
+            return Ok(None);
+        };
+        let mut plan = Plan::default();
+        let target = self.feature_target(&mut plan);
+        if let Some(reason) = plan.blockers.into_iter().next() {
+            return Err(reason);
+        }
+        Ok(target
+            .filter(|(n, _)| *n > active.major)
+            .map(|(n, _)| Key::new(n, &active.vendor)))
+    }
+
     pub fn preview(&self, intent: &Intent) -> Plan {
         let mut p = Plan::default();
         if let Err(reason) = intent.validate(self.config) {
@@ -276,7 +291,7 @@ impl Planner<'_> {
         let (keys, discover) = intent.queries(self.config, self.snapshot, self.enrolled);
         let relevant = |k: &Key| keys.contains(k) || discover.contains(&k.vendor);
         for (k, e) in &self.catalog.entries {
-            if !relevant(k) || !e.fresh(self.now) {
+            if !relevant(k) || self.catalog.get(k, self.now).is_err() {
                 continue;
             }
             if e.catalog_lag && (!search || diagnostics) {
@@ -491,6 +506,23 @@ impl Planner<'_> {
             p.hold(&k, "Inventory conflict or excluded distribution");
             return;
         }
+        if self.catalog.is_ended(&k, self.now) {
+            if policy::designated_lts(j) {
+                p.hold(
+                    &k,
+                    "Vendor end-of-support evidence conflicts with an LTS designation",
+                );
+            } else {
+                p.warn(
+                    "policy.eol",
+                    format!(
+                        "{} {} is unsupported. Keep the installed fallback without patching it.",
+                        j.vendor, j.major
+                    ),
+                );
+            }
+            return;
+        }
         if !c.policy.patch || c.retention.pinned_majors.contains(&j.major) {
             p.warn(
                 "policy.frozen",
@@ -541,24 +573,41 @@ impl Planner<'_> {
         let Some(active) = self.enrolled else {
             return Some((seed, vendor));
         };
-        if vendor.is_some_and(|v| v != active.vendor)
-            || !self
-                .snapshot
-                .jdks
-                .iter()
-                .any(|j| j.managed && j.status == "candidate" && key(j) == *active)
-        {
+        let Some(current) = self.snapshot.jdks.iter().find(|j| {
+            j.managed
+                && j.status == "candidate"
+                && key(j) == *active
+                && vendor.is_none_or(|v| v == active.vendor)
+                && self.config.distribution.allowed.contains(&active.vendor)
+        }) else {
             p.hold(
                 active,
                 "Feature enrollment no longer matches the vendor or managed installation",
             );
+            return None;
+        };
+        let ended = self.catalog.is_ended(active, self.now);
+        if ended && policy::designated_lts(current) {
+            p.hold(
+                active,
+                "Vendor end-of-support evidence conflicts with an LTS designation",
+            );
+            return None;
+        }
+        if !ended
+            && let Err(reason) = self
+                .catalog
+                .get(active, self.now)
+                .and_then(|e| e.patch_for(current))
+        {
+            p.hold(active, &reason);
             return None;
         }
         let next = self
             .catalog
             .entries
             .values()
-            .filter(|e| e.key.vendor == active.vendor && e.fresh(self.now))
+            .filter(|e| e.key.vendor == active.vendor && self.catalog.get(&e.key, self.now).is_ok())
             .map(|e| e.key.major)
             .max()
             .unwrap_or(active.major)
@@ -573,13 +622,17 @@ impl Planner<'_> {
             p.hold(active, "A per-major override conflicts with the enrolled vendor. Review the feature track.");
             return None;
         }
-        if self
+        let unavailable = self
             .catalog
             .issues
             .keys()
             .chain(self.catalog.entries.keys())
-            .any(|k| k.vendor == active.vendor && k.major > next)
-        {
+            .any(|k| k.vendor == active.vendor && k.major > next);
+        if ended && (next == active.major || unavailable) {
+            p.warn("feature.held", "No verified successor for the unsupported feature track. Keep the working default and block retirement.");
+            return None;
+        }
+        if unavailable {
             p.hold(
                 active,
                 "A newer feature release lacks an eligible installer. Keep the current track.",
@@ -715,6 +768,12 @@ impl Planner<'_> {
         let mut choices = vec![];
         for j in self.snapshot.jdks.iter().filter(|j| j.managed) {
             let k = key(j);
+            if j.status == "candidate"
+                && !policy::designated_lts(j)
+                && self.catalog.is_ended(&k, self.now)
+            {
+                continue;
+            }
             if j.status != "candidate"
                 || self
                     .catalog
@@ -734,6 +793,15 @@ impl Planner<'_> {
             if a.kind == "install" {
                 choices.push((a.target.clone(), self.catalog.entries[&a.target].lts));
             }
+        }
+        if let Some(track) = self.enrolled
+            && self.catalog.is_ended(track, self.now)
+            && !choices
+                .iter()
+                .any(|(k, _)| k.vendor == track.vendor && k.major > track.major)
+        {
+            p.warn("default.held", "No verified successor for the unsupported feature track. Preserve the working default.");
+            return;
         }
         if let Some(i) = policy::rank(c, &choices) {
             p.projected_default = Some(choices[i].0.clone());

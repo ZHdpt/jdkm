@@ -18,6 +18,12 @@ pub struct Line {
     pub license: Option<String>,
 }
 
+/// A missing feed or contradictory evidence is an error, never an EOL date.
+pub(crate) enum Status {
+    Supported(Line),
+    Ended(u64),
+}
+
 pub struct Feed {
     index: Index,
     network: Network,
@@ -62,30 +68,80 @@ impl Feed {
         self.resolve(major, |url| get_json(url, &self.network))
     }
 
+    pub(crate) fn status(&self, major: u32) -> Result<Status, String> {
+        self.status_with(major, |url| get_json(url, &self.network))
+    }
+
+    /// This evidence is deliberately independent of the set of available
+    /// installers. A missing package or superseding release cannot prove EOL.
+    pub(crate) fn confirmed_eol(&self, major: u32) -> Result<Option<u64>, String> {
+        self.eol_with(major, |url| get_json(url, &self.network))
+    }
+
+    fn eol_with(
+        &self,
+        major: u32,
+        read: impl Fn(&str) -> Result<Value, String>,
+    ) -> Result<Option<u64>, String> {
+        match &self.index {
+            Index::Oracle(rows) => {
+                if let Some(row) = rows.get(&major) {
+                    if !row.is_supported_version || utc(&row.end_of_support_life_date)? <= self.now
+                    {
+                        return Err("Oracle support flag and dates disagree".into());
+                    }
+                    return Ok(None);
+                }
+                let url = format!("https://java.oraclecloud.com/javaVersions?jdkVersion={major}");
+                let exact = oracle_index(read(&url)?)?;
+                if let Some(row) = exact.get(&major)
+                    && !row.is_supported_version
+                    && !row.is_lts
+                    && !row.latest_release_version.split('-').any(|s| s == "LTS")
+                    && java_version(&row.latest_release_version)
+                        .is_ok_and(|v| v.release[0] == major)
+                {
+                    let expiry = utc(&row.end_of_support_life_date)?;
+                    if expiry <= self.now {
+                        return Ok(Some(expiry));
+                    }
+                }
+                Err("Oracle non-LTS support for this major is unknown or contradictory".into())
+            }
+            Index::Temurin(info) => {
+                // The reviewed roadmap supplies no precise UTC timestamp.
+                Ok(matches!(info.reviewed(major, self.now)?, Support::Eol).then_some(self.now))
+            }
+        }
+    }
+
     fn resolve(
         &self,
         major: u32,
         read: impl Fn(&str) -> Result<Value, String>,
     ) -> Result<Line, String> {
+        match self.status_with(major, read)? {
+            Status::Supported(line) => Ok(line),
+            Status::Ended(_) => {
+                Err("Vendor explicitly reports end of support (EOSL) for this major".into())
+            }
+        }
+    }
+
+    fn status_with(
+        &self,
+        major: u32,
+        read: impl Fn(&str) -> Result<Value, String>,
+    ) -> Result<Status, String> {
         match &self.index {
             Index::Oracle(rows) => {
                 let Some(version) = rows.get(&major) else {
-                    // The supported-only index cannot prove EOL. Ask Oracle about
-                    // this specific major before reporting an explicit negative.
-                    let url =
-                        format!("https://java.oraclecloud.com/javaVersions?jdkVersion={major}");
-                    let exact = oracle_index(read(&url)?)?;
-                    if let Some(row) = exact.get(&major)
-                        && !row.is_supported_version
-                        && java_version(&row.latest_release_version)
-                            .is_ok_and(|v| v.release[0] == major)
-                        && utc(&row.end_of_support_life_date)? <= self.now
-                    {
-                        return Err(
-                            "Oracle explicitly reports end of support for this major".into()
-                        );
-                    }
-                    return Err("Oracle support for this major is unknown or contradictory".into());
+                    return self
+                        .eol_with(major, read)?
+                        .map(Status::Ended)
+                        .ok_or_else(|| {
+                            "Oracle support for this major is unknown or contradictory".into()
+                        });
                 };
                 let expiry = utc(&version.end_of_support_life_date)?;
                 if !version.is_supported_version || self.now >= expiry {
@@ -106,15 +162,17 @@ impl Feed {
                     "https://java.oraclecloud.com/currentJavaReleases/{major}?osFamily=windows&architecture=x64&artifactType=JDK"
                 );
                 let data = read(&url)?;
-                oracle_line(version, major, self.now, expiry, data, url)
+                oracle_line(version, major, self.now, expiry, data, url).map(Status::Supported)
             }
             Index::Temurin(info) => {
-                let lts = info.supported(major, self.now)?;
+                let Support::Maintained { lts } = info.reviewed(major, self.now)? else {
+                    return Ok(Status::Ended(self.now));
+                };
                 let url = format!(
                     "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse"
                 );
                 let data = read(&url)?;
-                temurin_line(major, lts, self.now, data, url)
+                temurin_line(major, lts, self.now, data, url).map(Status::Supported)
             }
         }
     }
@@ -248,8 +306,13 @@ fn adoptium_index(data: Value) -> Result<Adoptium, String> {
 const REVIEWED: u64 = 1_797_724_800; // 2026-12-20T00:00:00Z
 const REVIEW_BY: u64 = 1_803_859_200; // 2027-03-01T00:00:00Z
 
+enum Support {
+    Maintained { lts: bool },
+    Eol,
+}
+
 impl Adoptium {
-    fn supported(&self, major: u32, now: u64) -> Result<bool, String> {
+    fn reviewed(&self, major: u32, now: u64) -> Result<Support, String> {
         if !(REVIEWED..REVIEW_BY).contains(&now) {
             return Err("Temurin support review expired or clock predates review".into());
         }
@@ -258,9 +321,10 @@ impl Adoptium {
             27 if self.most_recent_feature_release == 27 => false,
             16 | 18..=20 | 22..=24 | 26
                 if major < self.most_recent_feature_release
+                    && self.available_releases.contains(&major)
                     && !self.available_lts_releases.contains(&major) =>
             {
-                return Err("Adoptium support roadmap explicitly marks this major EOSL".into());
+                return Ok(Support::Eol);
             }
             _ => {
                 return Err(
@@ -274,7 +338,7 @@ impl Adoptium {
         {
             return Err("Adoptium GA or LTS evidence is incomplete or contradictory".into());
         }
-        Ok(lts)
+        Ok(Support::Maintained { lts })
     }
 }
 
@@ -497,6 +561,50 @@ mod tests {
             assert!(oracle_index(value.clone()).is_err());
             assert!(feed.resolve(21, |_| Ok(value.clone())).is_err());
         }
+    }
+
+    #[test]
+    fn only_a_matching_non_lts_negative_can_supply_an_oracle_retirement_date() {
+        let (feed, data) = oracle();
+        assert_eq!(feed.confirmed_eol(21), Ok(None));
+        assert_eq!(
+            feed.eol_with(26, |_| Ok(data["eosl"].clone())),
+            Ok(Some(utc("2026-09-17T23:59:59Z").unwrap()))
+        );
+        for (field, value) in [
+            ("isSupportedVersion", json!(true)),
+            ("isLts", json!(true)),
+            ("jdkVersion", json!("24")),
+            ("endOfSupportLifeDate", json!("2027-03-03T00:00:00Z")),
+            ("latestReleaseVersion", json!("26-ea")),
+            ("latestReleaseVersion", json!("26+7-LTS")),
+        ] {
+            let mut row = data["eosl"].clone();
+            row["items"][0][field] = value;
+            assert!(feed.eol_with(26, |_| Ok(row.clone())).is_err(), "{field}");
+        }
+        assert!(feed.eol_with(26, |_| Err("offline".into())).is_err());
+    }
+
+    #[test]
+    fn temurin_requires_a_current_roadmap_and_matching_archive_and_ga_information() {
+        let (mut feed, _) = temurin();
+        assert_eq!(feed.confirmed_eol(26), Ok(Some(REVIEWED)));
+        assert_eq!(feed.confirmed_eol(25), Ok(None));
+        assert_eq!(feed.confirmed_eol(27), Ok(None));
+        assert!(feed.confirmed_eol(28).is_err());
+        for now in [REVIEWED - 1, REVIEW_BY] {
+            feed.now = now;
+            assert!(feed.confirmed_eol(26).is_err());
+        }
+        feed.now = REVIEWED;
+        let Index::Temurin(info) = &mut feed.index else {
+            unreachable!()
+        };
+        info.available_releases.remove(&26);
+        info.available_lts_releases.insert(24);
+        assert!(feed.confirmed_eol(26).is_err());
+        assert!(feed.confirmed_eol(24).is_err());
     }
 
     #[test]

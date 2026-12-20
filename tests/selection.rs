@@ -312,3 +312,65 @@ fn verified_enrollment_advances_without_reinstalling_the_seed() {
     assert!(installs(&held).is_empty());
     assert!(!held.blockers.is_empty());
 }
+
+#[test]
+fn confirmed_eol_permits_a_successor_and_retained_lts_patches_but_no_fallback_downgrade() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut tools = StandIns::default();
+    let mut c = Config::default();
+    c.policy.feature_major = Some(24);
+    let mut s = inspect(&c, &six_jdks(temp.path(), &mut tools));
+    s.jdks.retain(|j| matches!(j.major, 25 | 27));
+    for j in &mut s.jdks {
+        j.managed = true;
+    }
+    // Model a retained 25 despite an empty ensure_lts profile.
+    s.jdks[0].version = "25".into();
+    s.jdks[0].runtime_version = Some("25+1-LTS".into());
+    s.jdks[0].registration.as_mut().unwrap().version = "25.0.0.0".into();
+    let active = Key::new(27, "oracle");
+    let successor = Key::new(28, "oracle");
+    let mut cat = Catalog::default();
+    offer(&mut cat, 25, "oracle", Some("25.0.0.0"));
+    cat.ended.insert(active.clone(), NOW - 10);
+    cat.issues.insert(successor.clone(), "No installer".into());
+    for intent in [Intent::Update, Intent::Maintain] {
+        let wait = preview(&c, &s, &cat, Some(&active), intent);
+        assert!(wait.blockers.is_empty(), "{:?}", wait.blockers);
+        assert!(wait.projected_default.is_none());
+        assert!(wait.warnings.iter().any(|w| w.code == "policy.eol"));
+        assert_eq!(wait.actions.len(), 1);
+        assert_eq!(wait.actions[0].target.major, 25);
+    }
+    cat.issues.clear();
+    offer(&mut cat, 28, "oracle", None);
+    let planner = Planner {
+        config: &c,
+        snapshot: &s,
+        catalog: &cat,
+        now: NOW,
+        enrolled: Some(&active),
+    };
+    let plan = planner.preview(&Intent::Maintain);
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+    assert_eq!(installs(&plan), std::slice::from_ref(&successor));
+    assert_eq!(plan.projected_default, Some(successor.clone()));
+    assert_eq!(planner.feature().unwrap(), Some(successor));
+    assert!(plan.actions.iter().all(|a| a.target != active));
+    let support = zhdpt_jdkm::repair::Support::from_catalog(&cat, NOW);
+    assert_eq!(support.ended, cat.ended);
+    assert!(!support.lines.contains_key(&active));
+    assert!(support.lines[&Key::new(25, "oracle")]);
+
+    c.policy.patch = false;
+    for end in [None, Some(NOW + 1)] {
+        cat.ended.clear();
+        if let Some(end) = end {
+            cat.ended.insert(active.clone(), end);
+        }
+        let held = preview(&c, &s, &cat, Some(&active), Intent::Maintain);
+        assert!(!held.blockers.is_empty());
+        assert!(installs(&held).is_empty());
+        assert!(held.projected_default.is_none());
+    }
+}

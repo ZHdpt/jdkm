@@ -18,6 +18,16 @@ use crate::{
     winget::{Outcome, PackageOperation, Winget},
 };
 use serde::{Deserialize, Serialize};
+mod maintenance;
+mod retire;
+pub use retire::Retirement;
+
+/// Recheck the original approval immediately before each new mutation.
+/// Reconciliation of an already started installer must still be allowed.
+pub struct Authority<'a> {
+    pub check: &'a dyn Fn() -> Checked<()>,
+    pub retirement: Retirement<'a>,
+}
 use std::{
     fs,
     path::PathBuf,
@@ -324,12 +334,15 @@ fn post_install(
 }
 
 pub fn pending(store: &Store) -> Checked<bool> {
-    journal(store).try_exists().map_err(|e| e.to_string())
+    Ok(journal(store).try_exists().map_err(|e| e.to_string())? || retire::pending(store)?)
 }
 
 /// After interruption, settle a verified product or retain an explicit hold.
 /// Never adopt a package merely because a process might have run.
 pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
+    if retire::pending(store)? {
+        return retire::recover(store, writer, c);
+    }
     let Some(mut op): Option<Pending> = store::load(&journal(store))? else {
         return Ok(());
     };
@@ -367,6 +380,7 @@ fn apply_one(
     winget: &Winget,
     e: &Evidence,
     support: &Support,
+    authority: &Authority<'_>,
 ) -> Result<Change, (u8, String)> {
     let hold = |reason: String| (3, reason);
     let failed = |reason: String| (4, reason);
@@ -422,8 +436,9 @@ fn apply_one(
     } else {
         PackageOperation::Install(e.clone())
     };
+    (authority.check)().map_err(hold)?;
     store::save(&journal(store), &op).map_err(failed)?;
-    let outcome = match winget.change(&action) {
+    let outcome = match winget.change_authorized(&action, authority.check) {
         Ok(outcome) => outcome,
         Err(reason) => {
             clear(store).map_err(failed)?;
@@ -463,28 +478,35 @@ pub fn apply(
     profile: &Config,
     intent: &Intent,
     enrolled: Option<&Key>,
+    authority: &Authority<'_>,
 ) -> Checked<Report> {
     if pending(store)? {
         return Err("A package operation requires repair --apply before further work".into());
     }
-    if !matches!(intent, Intent::Install { .. } | Intent::Update) {
+    if !matches!(
+        intent,
+        Intent::Install { .. } | Intent::Update | Intent::Maintain
+    ) {
         return Err("Unsupported package action".into());
     }
     let records = Records::decode(&store.read()?)?;
+    if enrolled.is_some() && enrolled != records.machine.track.as_ref() {
+        return Err("Feature track changed. Review the current inventory.".into());
+    }
     let c = records.effective(profile);
     intent.validate(&c)?;
     let s = records.observe(&c, &host::capture()?);
     let (keys, discover) = intent.queries(&c, &s, enrolled);
     let at = now();
     let catalog = Catalog::query(&c, &s.jdks, keys, &discover, at);
-    let plan = Planner {
+    let planner = Planner {
         config: &c,
         snapshot: &s,
         catalog: &catalog,
         now: now(),
         enrolled,
-    }
-    .preview(intent);
+    };
+    let plan = planner.preview(intent);
     let mut result = Report {
         plan,
         ..Report::default()
@@ -497,22 +519,20 @@ pub fn apply(
         result.exit_code = 3;
         return Ok(result);
     }
-    if result.plan.actions.is_empty() {
-        return Ok(result);
-    }
-    let mut support = Support::default();
-    for (k, e) in &catalog.entries {
-        if e.fresh(now()) {
-            support.lines.insert(k.clone(), e.lts);
-        }
-    }
-    let winget = Winget::probe(&c.network)?;
+    let maintain = matches!(intent, Intent::Maintain);
+    let successor = if maintain { planner.feature()? } else { None };
+    let support = Support::from_catalog(&catalog, now());
+    let mut client = None;
     for action in &mut result.plan.actions {
         action.outcome = "not run";
     }
     for action in &mut result.plan.actions {
         let e = catalog.get(&action.target, now())?;
-        match apply_one(store, writer, &c, &winget, e, &support) {
+        let winget = match client.as_ref() {
+            Some(w) => w,
+            None => client.insert(Winget::probe(&c.network)?),
+        };
+        match apply_one(store, writer, &c, winget, e, &support, authority) {
             Ok(change) => {
                 action.outcome = "verified";
                 result.products.push(change);
@@ -528,6 +548,24 @@ pub fn apply(
                 };
                 break;
             }
+        }
+    }
+    if result.exit_code == 0 && maintain {
+        let run = maintenance::Run {
+            store,
+            writer,
+            c: &c,
+            catalog: &catalog,
+            support: &support,
+            authority,
+        };
+        if let Err(reason) = run.finish(enrolled, successor.as_ref(), &mut result) {
+            result.exit_code = if result.products.is_empty() && !pending(store)? {
+                3
+            } else {
+                4
+            };
+            result.plan.blockers.push(reason);
         }
     }
     Ok(result)

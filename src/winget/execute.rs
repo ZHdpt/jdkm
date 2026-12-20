@@ -78,16 +78,35 @@ fn removal_identity(host: &Host, key: &Key, product: &str, version: &str) -> Res
 }
 
 impl Winget {
-    /// Err signals preflight rejection. A started command is never retried.
-    /// Success still requires verification against the resulting inventory.
-    pub fn change(&self, operation: &PackageOperation) -> Result<Outcome, String> {
+    #[cfg(test)]
+    fn change(&self, operation: &PackageOperation) -> Result<Outcome, String> {
         self.change_checked(operation, host::capture)
     }
 
+    /// Err signals preflight rejection. A started command is never retried.
+    /// Success still requires verification against the resulting inventory.
+    pub(crate) fn change_authorized(
+        &self,
+        operation: &PackageOperation,
+        check: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Outcome, String> {
+        self.dispatch(operation, host::capture, check)
+    }
+
+    #[cfg(test)]
     fn change_checked(
         &self,
         operation: &PackageOperation,
         observe: impl FnOnce() -> Result<Host, String>,
+    ) -> Result<Outcome, String> {
+        self.dispatch(operation, observe, &|| Ok(()))
+    }
+
+    fn dispatch(
+        &self,
+        operation: &PackageOperation,
+        observe: impl FnOnce() -> Result<Host, String>,
+        check: &dyn Fn() -> Result<(), String>,
     ) -> Result<Outcome, String> {
         use PackageOperation::*;
         self.network.validate()?;
@@ -192,6 +211,7 @@ impl Winget {
                 removal_identity(&observe()?, key, product_code, installed)?;
             }
         }
+        check()?;
         Ok(match (self.mutate)(&args) {
             Ok(code) => Outcome::from_exit(code),
             Err(message) => Outcome::Failed(message),

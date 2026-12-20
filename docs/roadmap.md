@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3–M4 implemented with local tests · M5–M6 pending**
+**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3–M5 implemented with local tests · M6 pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -94,16 +94,18 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 ## M5 · Qualify feature transitions and removal
 
-- [ ] Add rolling GA selection to apply, with explicit LTS retention. Test a successor that is already installed, a new LTS, a missing package and an EA-only candidate.
+- [x] Add rolling GA selection to apply, with explicit LTS retention. Test a successor that is already installed, a new LTS, a missing package and an EA-only candidate.
 - [ ] Run the first interactive `maintain --apply` with the real provider on a disposable target. Verify setup completes in one invocation and only requested majors are installed. Advance the enrolled track in a subsequent invocation.
-- [ ] Test successive GA releases before cleanup, interrupted verification and a vendor-specific catalog gap. Preserve pending predecessor records and block an implicit vendor change.
+- [x] Test successive GA releases before cleanup, interrupted verification and a vendor-specific catalog gap. Preserve pending predecessor records and block an implicit vendor change.
 - [ ] Start with 25 absent from `ensure_lts`. Simulate 24 → 25 → 26, restart the tool and verify 25 still receives eligible patches. Its stable path and Maven entry must survive the non-LTS deadline. Check that TOML stays byte-identical and a fresh machine gets no extra LTS from this history.
 - [ ] Complete and verify the successor before inspecting the predecessor for removal. Detect known external references, active processes, protected majors and conflicting ownership.
-- [ ] Persist the [retention window](design.md#initial-installation-and-retention). Use a controlled clock to check late WinGet availability, EOL after verification, unsuccessful verification, a restart, a repeated scan, zero days, a custom duration and invalid values. Verify that a preview cannot start the timer and an unavailable successor blocks cleanup even after expiry.
+- [x] Persist the [retention window](design.md#initial-installation-and-retention). Use a controlled clock to check late WinGet availability, EOL after verification, unsuccessful verification, a restart, a repeated scan, zero days, a custom duration and invalid values. Verify that a preview cannot start the timer and an unavailable successor blocks cleanup even after expiry.
 - [ ] Qualify precise uninstall targeting for each supported vendor. Capture the old and new product identities. Confirm an unrelated installation of another major survives. Test interactive confirmation of the exact product and resource set and the separate full-mode authorization path. Block a changed target or revoked approval. Test a change between review and execution and a different initiating account.
 - [ ] Interrupt every step between installing the successor and verifying the surviving environment. Test pending cleanup, ambiguous uninstall outcomes, stale data, locked files and a second maintenance run.
 
 **Demonstration.** In the 26 → 27 fixture, verify 27 three days after 26 reaches EOL. Keep 26, its alias and its Maven entry usable for seven full days after verification. Requesting retirement at 167 hours and 59 minutes must leave 26 intact. At 168 hours recheck all prerequisites and authorization before removing only 26. In 24 → 25 → 26, reuse 25 and retain it as LTS. A failed transition never initiates removal of the predecessor.
+
+**Local evidence.** The [M5 guide](m5.md) records tested policy boundaries and the unqualified family hold. The live uninstall, restart and multi-account tests are still pending.
 
 **Decision point.** If exact removal cannot be proven for a package family, leave it installed and show a manual cleanup report. Do not advertise automatic retirement for that family.
 

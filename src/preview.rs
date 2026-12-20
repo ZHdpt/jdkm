@@ -20,7 +20,7 @@ pub enum Request {
         #[arg(long)]
         diagnostics: bool,
     },
-    /// Preview adding an eligible major.
+    /// Add an eligible major. Preview unless --apply is supplied.
     Install {
         major: u32,
         #[arg(long)]
@@ -39,10 +39,14 @@ pub enum Request {
         #[arg(long)]
         maven: bool,
     },
-    /// Preview permitted same-vendor updates and explain unmanaged JDKs.
+    /// Patch managed installations within each major. Preview by default.
     Update,
-    /// Preview updates and configured additions. Never retire a JDK.
-    Maintain,
+    /// Patch, ensure configured releases and advance an enrolled track.
+    Maintain {
+        /// Review eligible predecessors individually. Requires interactive confirmation.
+        #[arg(long, requires = "apply")]
+        retire: bool,
+    },
     /// Preview repair of owned integrations using only local evidence.
     Repair,
 }
@@ -53,7 +57,7 @@ impl Request {
             Self::Search { .. } => "search",
             Self::Install { .. } => "install",
             Self::Adopt { .. } => "adopt",
-            Self::Maintain => "maintain",
+            Self::Maintain { .. } => "maintain",
             Self::Update => "update",
             Self::Repair => "repair",
         }
@@ -83,7 +87,7 @@ impl Request {
                 links,
                 maven,
             },
-            Self::Maintain => Intent::Maintain,
+            Self::Maintain { .. } => Intent::Maintain,
             Self::Update => Intent::Update,
             Self::Repair => Intent::Repair,
         }
@@ -142,6 +146,7 @@ pub fn run(
                 d.code.starts_with("registry.")
                     || d.code.starts_with("inventory.")
                     || d.code.starts_with("ownership.")
+                    || d.code.starts_with("retention.")
                     || matches!(intent, Intent::Repair | Intent::Adopt { maven: true, .. })
                         && d.code.starts_with("maven.")
             }));

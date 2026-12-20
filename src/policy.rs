@@ -56,17 +56,18 @@ pub(crate) fn rank(config: &Config, keys: &[(Key, bool)]) -> Option<usize> {
     }
 }
 
-/// A diagnostic projection for an uninitialized machine. A designation is
-/// independent of whether a particular vendor still services a build.
+/// A designation is independent of whether a particular vendor still services a build.
+pub(crate) fn designated_lts(jdk: &Jdk) -> bool {
+    matches!(jdk.major, 8 | 11 | 17 | 21 | 25)
+        || jdk
+            .runtime_version
+            .as_deref()
+            .is_some_and(|r| r.split('-').any(|t| t == "LTS"))
+}
+
+/// A diagnostic projection for an uninitialized machine.
 pub(crate) fn local_candidate<'a>(config: &Config, jdks: &'a [Jdk]) -> Option<&'a Jdk> {
     // Rank the whole inventory first. Discarding a broken registration before
     // ranking could silently select a lower major or another vendor.
-    select_default(config, jdks, |jdk| {
-        matches!(jdk.major, 8 | 11 | 17 | 21 | 25)
-            || jdk
-                .runtime_version
-                .as_deref()
-                .is_some_and(|r| r.split('-').any(|t| t == "LTS"))
-    })
-    .filter(|jdk| jdk.status == "candidate")
+    select_default(config, jdks, designated_lts).filter(|jdk| jdk.status == "candidate")
 }

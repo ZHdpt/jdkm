@@ -60,7 +60,8 @@ fn invalid_inputs_exit_two_before_inspection() {
     for args in [
         &["--config", "missing.toml", "--json", "list"][..],
         &["doctor", "--apply", "--json"],
-        &["maintain", "--apply", "--json"],
+        &["maintain", "--apply", "--offline", "--json"],
+        &["maintain", "--apply", "--retire", "--json"],
         &["setup", "--json"],
         &["install", "21", "--apply", "--offline", "--json"],
         &["adopt", "--all", "--apply", "--dry-run", "--json"],

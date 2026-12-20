@@ -55,6 +55,10 @@ pub struct Machine {
     pub active: Option<Key>,
     pub vendor_defaults: Vec<Key>,
     pub track: Option<Key>,
+    #[serde(default)]
+    pub transitions: Vec<crate::retention::Transition>,
+    #[serde(default)]
+    pub retained_lts: Vec<Key>,
     pub installation: Vec<Record>,
 }
 
@@ -79,6 +83,20 @@ pub fn live_store() -> Checked<Store> {
 }
 
 impl Records {
+    pub(crate) fn forget_retired(&mut self, j: &Jdk) -> Checked<()> {
+        let identity = Product::identify(j).ok_or("Missing retirement product")?;
+        let index = self
+            .machine
+            .packages
+            .iter()
+            .position(|p| *p == identity)
+            .ok_or("Retirement product no longer managed")?;
+        self.machine.packages.remove(index);
+        self.machine.links.retain(|l| !same_path(&l.path, &j.alias));
+        self.machine.transitions.retain(|t| t.predecessor != key(j));
+        Ok(())
+    }
+
     /// Called only with an installation verified against a specific operation.
     pub(crate) fn record_installation(&mut self, j: &Jdk, prior: Option<&str>) -> Checked<()> {
         let observed = Product::identify(j).ok_or("Cannot identify the installed product")?;
@@ -343,7 +361,10 @@ pub fn inventory(c: &mut Config, host: &Host) -> (Snapshot, Option<Key>, bool) {
     match loaded {
         Ok(records) => {
             *c = records.effective(c);
-            let s = records.observe(c, host);
+            let mut s = records.observe(c, host);
+            for t in &records.machine.transitions {
+                s.diagnostics.push(t.notice(c));
+            }
             (
                 s,
                 records.machine.track,

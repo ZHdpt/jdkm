@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::discovery::{JavaVersion, java_version};
 use crate::inventory::Jdk;
-use crate::lifecycle::{Feed, Line, temurin_asset};
+use crate::lifecycle::{Feed, Line, Status, temurin_asset};
 use crate::winget::{Offer, Winget};
 use serde::Serialize;
 use std::cmp::Ordering;
@@ -282,12 +282,27 @@ impl Evidence {
 #[derive(Default)]
 pub struct Catalog {
     pub entries: BTreeMap<Key, Evidence>,
+    /// Confirmed non-LTS EOL. Absolute Oracle end date or Temurin observation.
+    pub ended: BTreeMap<Key, u64>,
     pub issues: BTreeMap<Key, String>,
     pub failures: Vec<String>,
 }
 
 impl Catalog {
+    pub(crate) fn is_ended(&self, k: &Key, now: u64) -> bool {
+        self.ended.get(k).is_some_and(|end| *end <= now)
+            && !self.entries.contains_key(k)
+            && !self.issues.contains_key(k)
+    }
+
     pub fn get(&self, k: &Key, now: u64) -> Result<&Evidence, String> {
+        if self.ended.contains_key(k) {
+            return if self.is_ended(k, now) {
+                Err("Vendor confirms end of support for this major".into())
+            } else {
+                Err("Conflicting support evidence or clock moved backwards".into())
+            };
+        }
         match self.entries.get(k) {
             Some(e) if e.fresh(now) => Ok(e),
             Some(_) => Err("Evidence expired or clock moved backwards".into()),
@@ -332,11 +347,28 @@ impl Catalog {
             };
             if discover.contains(vendor) {
                 keys.extend(feed.majors().into_iter().map(|n| Key::new(n, vendor)));
+                // Supported-only discovery omits precisely the predecessors
+                // whose lifecycle must be checked during an enrolled transition.
+                keys.extend(
+                    jdks.iter()
+                        .filter(|j| j.managed && j.vendor == *vendor)
+                        .map(|j| Key::new(j.major, vendor)),
+                );
             }
             for k in keys.iter().filter(|k| &k.vendor == vendor) {
+                let line = match feed.status(k.major) {
+                    Ok(Status::Supported(line)) => line,
+                    Ok(Status::Ended(end)) => {
+                        result.ended.insert(k.clone(), end);
+                        continue;
+                    }
+                    Err(reason) => {
+                        result.issues.insert(k.clone(), reason);
+                        continue;
+                    }
+                };
                 let lookup = || -> Result<Evidence, String> {
                     let id = k.id()?;
-                    let line = feed.line(k.major)?;
                     let mut matches = jdks
                         .iter()
                         .filter(|j| j.major == k.major && j.vendor == *vendor);

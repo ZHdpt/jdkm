@@ -370,6 +370,83 @@ fn projected_selections_keep_vendor_aliases_independent_of_global_choice() {
 }
 
 #[test]
+fn repair_preserves_an_ended_track_only_until_a_verified_successor_is_present() {
+    use zhdpt_jdkm::{
+        config::DefaultStrategy,
+        host::Registration,
+        repair::{Job, Support, propose},
+    };
+    let mut d = Desktop::new();
+    let ended = Key::new(27, "oracle");
+    let successor = Key::new(28, "oracle");
+    let (mut old, s) = d.adopt(Intent::Adopt {
+        major: None,
+        vendor: None,
+        links: true,
+        maven: true,
+    });
+    old.machine.active = Some(ended.clone());
+    old.machine.track = Some(ended.clone());
+    old.machine.vendor_defaults = vec![ended.clone()];
+    let mut c = d.config.clone();
+    c.environment.manage_path = false;
+    c.environment.manage_java_home = false;
+    c.policy.feature_major = Some(27);
+    let mut support = Support::default();
+    for j in s.jdks.iter().filter(|j| j.major < 27) {
+        support.lines.insert(Key::new(j.major, &j.vendor), true);
+    }
+    support.ended.insert(ended.clone(), 100);
+    let kept = propose(&c, &s, &old, &Job::Repair, &support, ("", None)).unwrap();
+    assert_eq!(kept.selected.as_ref(), Some(&ended));
+    assert!(kept.next.machine.vendor_defaults.contains(&ended));
+    assert!(kept.warnings.iter().any(|w| w.contains("unsupported")));
+    let mut fixed = c.clone();
+    fixed.default.strategy = DefaultStrategy::Fixed;
+    fixed.default.major = Some(27);
+    assert!(
+        propose(
+            &fixed,
+            &s,
+            &old,
+            &Job::Default(Some(fixed.default.clone())),
+            &support,
+            ("", None)
+        )
+        .is_err()
+    );
+
+    // The offer alone is insufficient. New ownership must be verified first.
+    support.lines.insert(successor.clone(), false);
+    let offer = propose(&c, &s, &old, &Job::Repair, &support, ("", None)).unwrap();
+    assert_eq!(offer.selected.as_ref(), Some(&ended));
+    let home = d.host.program_files.join("Java/jdk-28");
+    d._tools.create(&home.join("bin"));
+    fs::write(home.join("release"), "IMPLEMENTOR=\"Oracle Corporation\"\nJAVA_VERSION=\"28\"\nOS_NAME=\"Windows\"\nOS_ARCH=\"x86_64\"\nJAVA_RUNTIME_VERSION=\"28+1\"\n").unwrap();
+    support::directory_link(&d.host.program_files.join("Java/latest"), "jdk-28", &home);
+    d.host.registrations.push(Registration {
+        product_code: "{00000000-0000-0000-0000-000000000028}".into(),
+        display_name: "Java(TM) SE Development Kit 28 (64-bit)".into(),
+        publisher: "Oracle Corporation".into(),
+        version: "28.0.0.0".into(),
+        location: home,
+    });
+    let (mut next, verified) = d.adopt(Intent::Adopt {
+        major: Some(28),
+        vendor: None,
+        links: false,
+        maven: false,
+    });
+    next.machine.active = old.machine.active;
+    next.machine.track = old.machine.track;
+    next.machine.vendor_defaults = old.machine.vendor_defaults;
+    let switched = propose(&c, &verified, &next, &Job::Repair, &support, ("", None)).unwrap();
+    assert_eq!(switched.selected.as_ref(), Some(&successor));
+    assert!(switched.next.machine.vendor_defaults.contains(&successor));
+    assert!(!switched.next.machine.vendor_defaults.contains(&ended));
+}
+
+#[test]
 fn offline_repair_restores_only_the_previously_approved_default() {
     use zhdpt_jdkm::repair::{Job, Support, propose};
     let d = Desktop::new();

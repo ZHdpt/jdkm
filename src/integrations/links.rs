@@ -60,7 +60,7 @@ fn check_absent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn remove_known(path: &Path, expected: &OwnedLink) -> Result<(), String> {
+pub(super) fn remove_known(path: &Path, expected: &OwnedLink) -> Result<(), String> {
     if !matches(path, expected)? {
         return Err(format!("Cannot safely unlink {}", path.display()));
     }

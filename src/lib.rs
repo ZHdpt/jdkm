@@ -20,6 +20,7 @@ pub mod plan;
 pub mod platform;
 pub mod policy;
 pub mod repair;
+pub mod retention;
 pub mod store;
 pub mod toolchains;
 pub mod transport;

@@ -636,6 +636,7 @@ mod windows {
         create_protected(&machine.join("private/backups"), true)?;
         check_existing(&machine.join("private/repair.json"), false, true)?;
         check_existing(&machine.join("private/package.json"), false, true)?;
+        check_existing(&machine.join("private/retirement.json"), false, true)?;
         for entry in std::fs::read_dir(&machine).map_err(|e| e.to_string())? {
             let path = entry.map_err(|e| e.to_string())?.path();
             guard(&path)?;

@@ -104,6 +104,16 @@ fn evidence(w: &Winget, temurin: bool, upgrade: bool) -> Evidence {
 }
 
 #[test]
+fn revoked_permission_after_the_last_query_prevents_dispatch() {
+    let (w, records) = fixture("direct", "There are no pins configured.", 0);
+    let op = PackageOperation::Install(evidence(&w, true, false));
+    assert_eq!(
+        w.change_authorized(&op, &|| Err("revoked".into())),
+        Err("revoked".into())
+    );
+    assert!(records.lock().unwrap().is_empty());
+}
+#[test]
 fn exact_single_package_command_is_scoped_and_preserves_the_network_route() {
     for (mode, temurin, upgrade) in [
         ("direct", false, false),

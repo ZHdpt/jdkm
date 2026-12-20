@@ -345,10 +345,13 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
     }
     let command = cli.command.take().unwrap_or(Command::List);
     match command {
-        Command::Preview(req @ (preview::Request::Install { .. } | preview::Request::Update))
-            if cli.apply =>
-        {
-            return workflow::packages(&cli, config, req.name(), req.intent());
+        Command::Preview(
+            req @ (preview::Request::Install { .. }
+            | preview::Request::Update
+            | preview::Request::Maintain { .. }),
+        ) if cli.apply => {
+            let retire = matches!(req, preview::Request::Maintain { retire: true });
+            return workflow::packages(&cli, config, req.name(), req.intent(), retire);
         }
         Command::Setup { empty: true } => return workflow::empty(&cli, config),
         Command::Default(args) => {
