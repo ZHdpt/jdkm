@@ -1,6 +1,6 @@
 # zhdpt jdkm — Detailed design
 
-**Final v1.0 design · 20 December 2026 · Documentation only**
+**Final v1.0 design · 20 December 2026 · See the [candidate guide](m6.md) for implementation status**
 
 [Design decisions](../README.md#design-decisions) · [Development roadmap](roadmap.md) · [Self-review](roadmap.md#design-self-review)
 
@@ -132,7 +132,7 @@ jdkm history --failed
 
 **Task controls.** `jdkm schedule enable --apply` enables patching by default. `jdkm schedule enable --mode full --apply` explicitly selects unattended maintenance, including eligible removals. The other selectable modes are `check` and `maintain`. Omit `--apply` for a preview. Use `schedule status` to inspect, `schedule disable --apply` to revoke and `schedule run --apply` to execute the enrolled mode now. Re-enabling without a mode always selects `patch`. Support daily, weekly and monthly local-time triggers and optional catch-up. The weekly time in the example profile is illustrative.
 
-**Authority for scheduled work.** Treat `automation.enabled` and `automation.mode` as the saved schedule policy. Enabling through the CLI updates those settings and records the authorized maximum mode, account SID, verified executable path and task identity in protected state. Editing TOML alone cannot create a task or raise its authority. Compute the weaker of configured and enrolled permissions in the order `check < patch < maintain < full`. Either disabled state blocks execution. Revoking a schedule invalidates its enrollment before removing the task. Recover an interrupted registration as disabled until the task and state agree.
+**Authority for scheduled work.** CLI enrollment records the authorized maximum mode, account SID, executable path and hash, profile hash and task identity in protected machine state. The CLI leaves TOML unchanged. An explicit `automation.enabled = false` vetoes enrollment. When present, `automation.mode` caps the requested mode in the order `check < patch < maintain < full`. Editing TOML alone cannot create or widen a task. A changed profile or executable requires fresh enrollment. Revoke the grant before removing the task. Treat interrupted registration as disabled until the task and state agree.
 
 Register the absolute path of an administrator-controlled `jdkm.exe` with arguments `schedule run --apply --json` and its enrollment ID. The ID distinguishes generations of the same task. Refuse enrollment from a user-writable executable location. Reject an obsolete enrollment ID, a different account or a mismatched task definition before planning changes. Under the writer lock, reload authorization before each new mutation. Never execute a queued action above the current limit. A running installer is allowed to settle before reconciliation. Re-enabling a task creates a new enrollment. No schedule may adopt unmanaged resources, migrate an existing vendor, accept agreements or bypass installer restrictions.
 

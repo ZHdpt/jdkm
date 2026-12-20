@@ -343,6 +343,15 @@ fn observed(file: &Path) -> Checked<Option<String>> {
     store::fingerprint(&b).map(Some)
 }
 
+pub fn pending(store: &Store) -> Checked<bool> {
+    for file in [journal(store), store.machine.join("state-journal.json")] {
+        if file.try_exists().map_err(|e| e.to_string())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Resolve only the recorded operation. Never re-run a package command or
 /// overwrite XML that a user has changed since the interrupted sync.
 pub fn recover(store: &Store, writer: &Writer<'_>) -> Checked<()> {

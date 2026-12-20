@@ -1,4 +1,4 @@
-//! Local inventory, explicit ownership and repair, plus read-only package previews.
+//! Native JDK inventory, reviewed changes and opt-in maintenance.
 use serde::Serialize;
 #[cfg(test)]
 extern crate self as zhdpt_jdkm;
@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod config;
 mod discovery;
 pub mod environment;
+pub mod history;
 pub mod host;
 pub mod in_use;
 pub mod integrations;
@@ -22,6 +23,7 @@ pub mod policy;
 pub mod repair;
 pub mod retention;
 pub mod store;
+pub mod tasks;
 pub mod toolchains;
 pub mod transport;
 pub mod winget;

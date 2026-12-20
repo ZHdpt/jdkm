@@ -1,5 +1,19 @@
 //! Determine live storage and identity from the OS, independent of CLI paths.
 //! Setup does not request elevation or change ACLs on existing directories.
+#[cfg(any(windows, test))]
+fn supported_desktop(kind: &str, major: u32, build: u32, x64: bool) -> bool {
+    x64 && kind == "Client" && major == 10 && (build == 19045 || build >= 22000)
+}
+
+#[test]
+fn writes_target_only_the_selected_desktop_baselines() {
+    assert!(supported_desktop("Client", 10, 19045, true));
+    assert!(supported_desktop("Client", 10, 22631, true));
+    assert!(!supported_desktop("Client", 10, 19044, true));
+    assert!(!supported_desktop("Server", 10, 26100, true));
+    assert!(!supported_desktop("Client", 10, 26100, false));
+}
+
 #[cfg(windows)]
 mod windows {
     use crate::{
@@ -497,7 +511,12 @@ mod windows {
         }
         check_existing(machine.parent().ok_or("Invalid state parent")?, true, false)?;
         check_existing(machine, true, false)?;
-        for file in ["state.json", "state-journal.json"] {
+        for file in [
+            "state.json",
+            "state-journal.json",
+            "schedules.json",
+            "history.json",
+        ] {
             check_existing(&machine.join(file), false, false)?;
         }
         Ok(())
@@ -572,7 +591,47 @@ mod windows {
         Ok(())
     }
 
+    fn desktop_target() -> Checked<()> {
+        use windows_sys::Win32::System::SystemInformation::{
+            GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, SYSTEM_INFO,
+        };
+        use winreg::{
+            RegKey,
+            enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
+        };
+        let mut info = SYSTEM_INFO::default();
+        // SAFETY: Windows fills the writable structure, including the
+        // documented processor-architecture member of the first union.
+        let native = unsafe {
+            GetNativeSystemInfo(&mut info);
+            info.Anonymous.Anonymous.wProcessorArchitecture
+        };
+        let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                KEY_READ | KEY_WOW64_64KEY,
+            )
+            .map_err(|_| "Cannot verify Windows edition")?;
+        let kind: String = key.get_value("InstallationType").unwrap_or_default();
+        let major: u32 = key
+            .get_value("CurrentMajorVersionNumber")
+            .unwrap_or_default();
+        let build: String = key.get_value("CurrentBuildNumber").unwrap_or_default();
+        if !super::supported_desktop(
+            &kind,
+            major,
+            build.parse().unwrap_or_default(),
+            cfg!(target_arch = "x86_64") && native == PROCESSOR_ARCHITECTURE_AMD64,
+        ) {
+            return Err(
+                "Unsupported system. Writes require Windows 10 22H2 or Windows 11 on x64.".into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn check_operator() -> Checked<()> {
+        desktop_target()?;
         if !elevated(current()?.0)? {
             return Err(
                 "Machine writes require an elevated terminal under the same signed-in account"
@@ -632,6 +691,7 @@ mod windows {
         check_live_store(&machine)?;
         create_protected(machine.parent().ok_or("Invalid machine directory")?, false)?;
         create_protected(&machine, false)?;
+        check_existing(&machine.join("config.toml"), false, false)?;
         create_protected(&machine.join("private"), true)?;
         create_protected(&machine.join("private/backups"), true)?;
         check_existing(&machine.join("private/repair.json"), false, true)?;

@@ -527,7 +527,16 @@ pub fn apply(
         action.outcome = "not run";
     }
     for action in &mut result.plan.actions {
-        let e = catalog.get(&action.target, now())?;
+        let e = match catalog.get(&action.target, now()) {
+            Ok(e) => e,
+            Err(reason) => {
+                result.plan.projected_default = None;
+                result.plan.blockers.push(reason);
+                result.exit_code = if result.products.is_empty() { 3 } else { 4 };
+                action.outcome = "deferred";
+                break;
+            }
+        };
         let winget = match client.as_ref() {
             Some(w) => w,
             None => client.insert(Winget::probe(&c.network)?),

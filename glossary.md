@@ -60,5 +60,7 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Projected default | The vendor and major the planner expects after verification of the proposed changes. A blocked or manual selection preserves the existing default. |
 | Preview / apply | A preview describes changes without making them. `--apply` recomputes and executes authorized work within the requested scope. |
 | Update / maintain / repair | Update patches existing installations. Maintain also handles configured additions and feature transitions. Repair reconciles owned integrations without invoking installers. |
+| Schedule enrollment | Protected, per-account permission bound to an executable, a profile and one Windows task generation. Re-enabling replaces that identity. |
+| Maintenance history | Redacted run summaries retained separately from protected transaction journals and JDK fallback windows. |
 | Schedule mode | Scheduling starts disabled. `check` reports, `patch` applies same-major updates, `maintain` adds feature transitions, and explicit `full` also permits eligible unattended retirement. |
 | Provider | A compiled-in implementation for a capability such as package delivery, lifecycle evidence or scheduling. |

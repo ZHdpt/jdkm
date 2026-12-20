@@ -1,6 +1,6 @@
 # zhdpt jdkm
 
-**0.5.0 development build · 20 December 2026 · M5 feature maintenance**
+**1.0.0-rc.1 development candidate · 20 December 2026 · M6 opt-in scheduling and distribution**
 
 `jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. Removal remains unqualified and disabled.
 
@@ -25,12 +25,13 @@ No setup or elevation is required for inspection. Existing resources stay unmana
 .\target\release\jdkm.exe adopt --all --links --maven --offline
 ```
 
-The last command previews adoption. **Bare `jdkm` can now start an interactive setup review.** Read the [M3 operator guide](docs/m3.md) before using `--apply`. Machine writes are implemented but have not been qualified on a disposable Windows desktop.
+The last command previews adoption. **Bare `jdkm` can now start an interactive setup review.** Read the [M3 operator guide](docs/m3.md) before using `--apply`. See the [release notes and compatibility limits](docs/m6.md) before testing on a disposable desktop. Scheduling starts disabled.
 
 ## Project documents
 
 | Document | What it covers |
 | --- | --- |
+| [Release and scheduling](docs/m6.md) | Distribution, compatibility, scheduling, history and removal of the tool |
 | [Maintenance and retention](docs/m5.md) | Start a feature track and inspect fallback windows |
 | [Supervised package changes](docs/m4.md) | Install, patch and recover a verified package |
 | [Local setup and repair](docs/m3.md) | Interactive ownership, default selection, Maven sync, recovery and test limitations |

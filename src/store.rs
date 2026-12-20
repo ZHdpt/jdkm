@@ -118,6 +118,19 @@ impl User {
 }
 
 impl Store {
+    fn schedules(&self) -> Result<BTreeMap<String, crate::tasks::Enrollment>, String> {
+        self.validate()?;
+        let grants: BTreeMap<String, crate::tasks::Enrollment> =
+            load(&self.machine.join("schedules.json"))?.unwrap_or_default();
+        if grants.iter().any(|(sid, e)| sid != &e.sid) {
+            return Err("Schedule belongs to a different account".into());
+        }
+        Ok(grants)
+    }
+    pub fn enrollment(&self) -> Result<Option<crate::tasks::Enrollment>, String> {
+        Ok(self.schedules()?.remove(&self.sid))
+    }
+
     /// Until references can be released per user, refuse a path-invalidating
     /// operation if another enrolled account might depend on the old home.
     pub fn has_other_users(&self) -> Result<bool, String> {
@@ -237,6 +250,23 @@ impl Store {
 }
 
 impl Writer<'_> {
+    /// Revocation must not depend on committing a new ownership revision.
+    /// An unrelated interrupted installer can require the existing revision.
+    pub fn set_enrollment(&self, grant: Option<&crate::tasks::Enrollment>) -> Result<(), String> {
+        let mut grants = self.store.schedules()?;
+        let sid = &self.store.sid;
+        match grant {
+            Some(e) if &e.sid == sid => {
+                grants.insert(sid.clone(), e.clone());
+            }
+            Some(_) => return Err("Cannot enroll a different account".into()),
+            None => {
+                grants.remove(sid);
+            }
+        }
+        save(&self.store.machine.join("schedules.json"), &grants)
+    }
+
     /// Never replay external operations. Published records are verified;
     /// unpublished records are discarded only for the initiating account.
     pub fn recover(&self) -> Result<(), String> {

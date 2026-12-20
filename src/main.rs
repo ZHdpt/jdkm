@@ -46,6 +46,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage opt-in Windows Task Scheduler maintenance for this account.
+    Schedule {
+        #[command(subcommand)]
+        command: workflow::schedule::Schedule,
+    },
+    /// Read local redacted maintenance results, newest first.
+    History {
+        #[arg(long)]
+        last: Option<usize>,
+        #[arg(long)]
+        failed: bool,
+    },
     /// Explicitly initialize empty ownership on a provisioned desktop.
     Setup {
         /// Do not adopt any existing installation, alias or Maven entry.
@@ -82,6 +94,8 @@ enum MavenCommand {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Schedule { command } => command.name(),
+            Self::History { .. } => "history",
             Self::Setup { .. } => "setup",
             Self::Default(_) => "default",
             Self::Maven {
@@ -102,13 +116,19 @@ impl Command {
 }
 
 fn load_config(requested: Option<&Path>) -> Result<Config, String> {
+    Config::parse(&profile_text(requested)?)
+}
+fn profile_bytes() -> Result<Vec<u8>, String> {
+    Ok(profile_text(None)?.into_bytes())
+}
+fn profile_text(requested: Option<&Path>) -> Result<String, String> {
     let path = match requested {
         Some(path) => {
             std::path::absolute(path).map_err(|e| format!("Invalid configuration path: {e}"))?
         }
         None => {
             let Some(program_data) = env::var_os("ProgramData") else {
-                return Ok(Config::default());
+                return Ok(String::new());
             };
             PathBuf::from(program_data)
                 .join("zhdpt")
@@ -130,10 +150,8 @@ fn load_config(requested: Option<&Path>) -> Result<Config, String> {
         Ok(text)
     };
     match read() {
-        Ok(text) => Config::parse(&text),
-        Err(e) if requested.is_none() && e.kind() == io::ErrorKind::NotFound => {
-            Ok(Config::default())
-        }
+        Ok(text) => Ok(text),
+        Err(e) if requested.is_none() && e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
     }
 }
@@ -159,7 +177,11 @@ fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
         .diagnostics
         .iter()
         .filter(|d| match command {
-            Command::Preview(_) | Command::Default(_) | Command::Setup { .. } => false,
+            Command::Preview(_)
+            | Command::Default(_)
+            | Command::Setup { .. }
+            | Command::History { .. }
+            | Command::Schedule { .. } => false,
             Command::Doctor => true,
             Command::List | Command::Current => !d.code.starts_with("maven."),
             Command::Maven { .. } => {
@@ -330,6 +352,20 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
 }
 
 fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
+    // Revocation must remain available even if the enrolled profile no
+    // longer parses. The protected grant alone determines the task to revoke.
+    if matches!(
+        cli.command,
+        Some(Command::Schedule {
+            command: workflow::schedule::Schedule::Disable
+        })
+    ) {
+        return workflow::schedule::run(
+            &cli,
+            Config::default(),
+            workflow::schedule::Schedule::Disable,
+        );
+    }
     let mut config = load_config(cli.config.as_deref()).map_err(|msg| (2, msg))?;
     if cli.command.is_none()
         && workflow::interactive(&cli)
@@ -345,6 +381,8 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
     }
     let command = cli.command.take().unwrap_or(Command::List);
     match command {
+        Command::Schedule { command } => return workflow::schedule::run(&cli, config, command),
+        Command::History { last, failed } => return workflow::history(&cli, &config, last, failed),
         Command::Preview(
             req @ (preview::Request::Install { .. }
             | preview::Request::Update
@@ -400,6 +438,11 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
     let printed = if cli.json {
         writeln!(out, "{result}")
     } else {
+        if matches!(command, Command::Doctor | Command::Current | Command::List)
+            && workflow::interactive(&cli)
+        {
+            workflow::latest(&mut out, &config).map_err(|e| (4, e.to_string()))?;
+        }
         render(&mut out, &command, &snapshot, &result)
     };
     output(printed, 0)

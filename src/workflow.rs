@@ -1,5 +1,6 @@
 //! CLI orchestration for approval, setup and local maintenance.
 use super::Cli;
+pub mod schedule;
 use clap::Args;
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
@@ -212,6 +213,17 @@ impl Context<'_> {
         if super::load_config(self.cli.config.as_deref()).map_err(blocked)? != self.profile {
             return Err(blocked("Configuration changed during review".into()));
         }
+        if self.operation.starts_with("schedule ") {
+            if self.operation == "schedule enable"
+                && (repair::pending(&self.store).map_err(blocked)?
+                    || zhdpt_jdkm::packages::pending(&self.store).map_err(blocked)?)
+            {
+                return Err(blocked(
+                    "Recovery required. Review repair before starting new work.".into(),
+                ));
+            }
+            return Ok(lock);
+        }
         repair::recover(&self.store, &lock).map_err(failed)?;
         if zhdpt_jdkm::packages::pending(&self.store).map_err(blocked)? {
             if self.operation != "repair" {
@@ -396,6 +408,9 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
             r["operation"].as_str().unwrap_or("-"),
             r["mode"].as_str().unwrap_or("-")
         )?;
+        if let Some(text) = r["schedule"]["summary"].as_str() {
+            writeln!(out, "{text}")?
+        }
         for a in r["actions"].as_array().into_iter().flatten() {
             if let Some(path) = a["path"].as_str() {
                 writeln!(
@@ -505,7 +520,7 @@ pub fn packages(
         },
         || {
             let lock = ctx.lock(&host::capture().map_err(blocked)?)?;
-            let r = zhdpt_jdkm::packages::apply(
+            let mut r = zhdpt_jdkm::packages::apply(
                 &ctx.store,
                 &lock,
                 &c,
@@ -525,7 +540,26 @@ pub fn packages(
                     },
                 },
             )
-            .map_err(blocked)?;
+            .unwrap_or_else(|reason| {
+                let mut r = zhdpt_jdkm::packages::Report {
+                    exit_code: 3,
+                    ..Default::default()
+                };
+                r.plan.blockers.push(reason);
+                r
+            });
+            if let Err(reason) = zhdpt_jdkm::history::append(
+                &ctx.store,
+                &lock,
+                &c,
+                if retire { "retire" } else { name },
+                false,
+                &r,
+            ) {
+                r.plan
+                    .warnings
+                    .push(Diagnostic::warning("history.unavailable", reason));
+            }
             let mut result = super::header(name, r.exit_code);
             result["mode"] = "apply".into();
             result["network"] = c.network.mode.into();
@@ -538,6 +572,72 @@ pub fn packages(
             write_report(cli, result)
         },
     )
+}
+
+fn summary(out: &mut dyn Write, row: &Value) -> io::Result<()> {
+    writeln!(
+        out,
+        "{} UTC (Unix)  {}  {}  {} actions  {} blockers",
+        row["observed_at"],
+        row["mode"].as_str().unwrap_or("-"),
+        row["result"].as_str().unwrap_or("-"),
+        row["actions"].as_array().map_or(0, Vec::len),
+        row["blockers"]
+    )?;
+    for a in row["actions"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "  {} {} {}  {} -> {}  {}",
+            a["kind"].as_str().unwrap_or("-"),
+            a["target"]["vendor"].as_str().unwrap_or("-"),
+            a["target"]["major"],
+            a["from"].as_str().unwrap_or("-"),
+            a["to"].as_str().unwrap_or("-"),
+            a["outcome"].as_str().unwrap_or("-")
+        )?;
+    }
+    if let Some(advice) = row["advice"].as_str() {
+        writeln!(out, "  {advice}")?;
+    }
+    for w in row["warnings"].as_array().into_iter().flatten() {
+        writeln!(out, "  {}", w.as_str().unwrap_or("-"))?;
+    }
+    Ok(())
+}
+pub fn latest(out: &mut dyn Write, c: &Config) -> io::Result<()> {
+    if let Ok(Some(row)) = ownership::live_store().and_then(|s| zhdpt_jdkm::history::latest(&s, c))
+    {
+        write!(out, "Last maintenance  ")?;
+        summary(out, &row)?;
+    }
+    Ok(())
+}
+pub fn history(cli: &Cli, c: &Config, last: Option<usize>, only_failed: bool) -> ResultCode {
+    if cli.apply || cli.dry_run || cli.proxy.is_some() || cli.no_proxy || last == Some(0) {
+        return Err(invalid(
+            "History is local and read-only. Use a positive --last count.".into(),
+        ));
+    }
+    let rows = zhdpt_jdkm::history::query(
+        &ownership::live_store().map_err(blocked)?,
+        c,
+        last,
+        only_failed,
+    )
+    .map_err(blocked)?;
+    let mut out = io::stdout().lock();
+    if cli.json {
+        let mut r = super::header("history", 0);
+        r["history"] = rows;
+        return super::output(writeln!(out, "{r}"), 0);
+    }
+    let items = rows
+        .as_array()
+        .ok_or_else(|| failed("Unexpected history format".into()))?;
+    if items.is_empty() {
+        return super::output(writeln!(out, "No matching maintenance records."), 0);
+    }
+    super::output(items.iter().try_for_each(|v| summary(&mut out, v)), 0)
 }
 
 fn confirm_removal(description: &str) -> Result<bool, String> {

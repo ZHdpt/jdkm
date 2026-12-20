@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3–M5 implemented with local tests · M6 pending**
+**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3–M6 implemented · desktop qualification pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -112,13 +112,15 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 ## M6 · First release and operation
 
 - [ ] Verify supported Windows and WinGet combinations on clean and previously populated machines. Test a managed proxy, a restricted account and paths containing spaces and non-ASCII characters.
-- [ ] Publish a D6 capability matrix by OS, CPU architecture, package provider, vendor, scope, root and operation. Require an explicit unsupported result for combinations outside the tested set. Run portable planner fixtures on Windows and Linux.
+- [x] Publish a D6 capability matrix by OS, CPU architecture, package provider, vendor, scope, root and operation. Require an explicit unsupported result for combinations outside the tested set. Run portable planner fixtures on Windows and Linux.
 - [ ] Qualify [D5 scheduling](design.md#maintenance-and-scheduling) under the initialized Windows account. Verify that installation and setup create no tasks. Test enable, status, disable and run, supported triggers and missed-run handling. Enabling without an explicit mode selects `patch`.
 - [ ] Exercise `check`, `patch`, `maintain` and `full` on identical snapshots. Only full mode may retire eligible non-LTS predecessors unattended. Verify the seven-day boundary, missing successor, never-retire setting, protected builds, changed XML, blocked process, different account, revoked mode and interrupted retirement. Try a queued full task after lowering the mode, editing TOML to widen scope, replacing the executable path or disabling the task. No stale approval may permit a removal.
 - [ ] Verify that `jdkm history` reports applied, deferred and failed work. Inspect redaction, expiry of completed history, retention of unresolved recovery records and reporting of pending new majors in patch mode.
 - [ ] Verify no interactive agreement or elevation prompt can strand a scheduled run. Test overlapping invocations, machine restart, no logged-in desktop where supported, partial availability and return-code reporting.
 - [ ] Build the locked `x86_64-pc-windows-msvc` release. Publish `jdkm.exe` and a ZIP containing that same binary, example configuration, usage, compatibility and recovery guides. Verify checksums and include a dependency and license inventory, release notes and instructions for removing jdkm without breaking JDK paths.
-- [ ] Assign a review cadence for provider behavior and support data. Recheck before every feature release and whenever vendor terms, WinGet output or installer behavior changes.
+- [x] Assign a review cadence for provider behavior and support data. Recheck before every feature release and whenever vendor terms, WinGet output or installer behavior changes.
+
+**Candidate evidence.** [Operation and release notes](m6.md) cover the local build, supported scope and outstanding limitations. The reviewed candidate passed 154 Windows and 150 Ubuntu tests, including schedule definitions, all four permission levels, revocation, queue replacement, history redaction and expiry. Local packaging verifies both formats and every ZIP entry. No public release or desktop qualification is implied.
 
 ## Windows release matrix
 
