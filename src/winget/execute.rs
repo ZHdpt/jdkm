@@ -1,6 +1,6 @@
 //! One mutation per approved operation. The caller owns the writer lock,
 //! lifecycle and retention decisions, journal, and post-install rescan.
-use super::{Winget, pins, supports};
+use super::{Winget, supports};
 use crate::{
     catalog::{Evidence, Key, package_version},
     config::{Config, Uniqueness},
@@ -38,13 +38,14 @@ impl Outcome {
         match code {
             0 => Self::Success,
             0x8A150109..=0x8A15010B | 3010 | 1641 | 0x80070BC2 | 0x80070669 => Self::Restart,
-            0x80072EE2 | 0x800705B4 | 1460 => Self::Indeterminate(super::failure(code)),
-            _ => Self::Failed(super::failure(code)),
+            _ if super::known_failure(code).is_some() => Self::Failed(super::failure(code)),
+            // A crashed or killed client may leave Windows Installer running.
+            _ => Self::Indeterminate(super::failure(code)),
         }
     }
 }
 
-fn unpinned(status: Option<bool>) -> Result<(), String> {
+pub(super) fn unpinned(status: Option<bool>) -> Result<(), String> {
     match status {
         Some(false) => Ok(()),
         Some(true) => Err("WinGet pin prevents this operation".into()),
@@ -62,9 +63,25 @@ fn removal_identity(host: &Host, key: &Key, product: &str, version: &str) -> Res
     {
         return Err("Incomplete machine registration scan".into());
     }
+    if host
+        .registrations
+        .iter()
+        .filter(|r| r.product_code.eq_ignore_ascii_case(product))
+        .count()
+        != 1
+    {
+        return Err("Missing or ambiguous MSI product code".into());
+    }
     let mut config = Config::default();
     config.distribution.uniqueness = Uniqueness::VendorMajor;
-    let jdks = inventory::inspect(&config, host, &mut vec![]);
+    let mut warnings = vec![];
+    let jdks = inventory::inspect(&config, host, &mut warnings);
+    if warnings
+        .iter()
+        .any(|d| d.code == "inventory.unmatched_product")
+    {
+        return Err("Unmatched JDK registration during removal".into());
+    }
     let mut matches = jdks
         .iter()
         .filter(|j| j.major == key.major && j.vendor == key.vendor);
@@ -206,11 +223,7 @@ impl Winget {
                 product_code,
                 installed,
             } => {
-                let id = key.id()?;
-                if !self.pins_supported {
-                    return Err("WinGet pin checks unavailable for removal".into());
-                }
-                unpinned(pins(&self.query(&["pin", "list"], &id, &[])?, &id))?;
+                self.qualified_removal(key, product_code, installed)?;
                 removal_identity(&observe()?, key, product_code, installed)?;
             }
         }

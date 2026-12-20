@@ -1,8 +1,10 @@
-//! Retire one specific product. No package family is enabled until exact
-//! removal and survival of other majors have been demonstrated in a guest.
+//! Retire one qualified product. Preserve the evidence needed to distinguish
+//! a rejected launch, a verified failure and an unknown installer outcome.
 use super::{maintenance::Run, *};
 use crate::{
+    config::DefaultStrategy,
     integrations::AliasRetirement,
+    plan::Action,
     retention::{self, Transition},
     toolchains::{self, RetirementXml},
 };
@@ -23,19 +25,6 @@ impl Retirement<'_> {
     }
 }
 
-fn qualified(k: &Key) -> Checked<()> {
-    // No CLI switch or profile may bypass missing provider qualification.
-    const VERIFIED_FAMILIES: &[&str] = &[];
-    if VERIFIED_FAMILIES.contains(&k.vendor.as_str()) {
-        Ok(())
-    } else {
-        Err(format!(
-            "Manual cleanup only. Exact WinGet removal has not been qualified for {}.",
-            k.vendor
-        ))
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
@@ -44,18 +33,22 @@ struct Journal {
     next: Records,
     key: Key,
     code: String,
+    home: PathBuf,
+    major_alias: PathBuf,
+    survivors: String,
     alias: Option<AliasRetirement>,
     xml: Option<RetirementXml>,
     installation: bool,
     environment: OriginalEnvironment,
     phase: Phase,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Phase {
     Staging,
     Launching,
     Removed,
     Rejected,
+    Failed,
     Restart(u64),
     Restored,
 }
@@ -77,6 +70,111 @@ fn xml_access<T>(
     } else {
         platform::as_user(|| f(&store.user.join("backups")))
     }
+}
+
+/// The inventory is sorted by major, vendor and physical path. Include
+/// unrelated and unmanaged installations as well as the current aliases.
+/// The predecessor's own registration and links are checked separately.
+fn survivors(s: &Snapshot, predecessor: &Key) -> Checked<String> {
+    if incomplete(s)
+        || s.diagnostics.iter().any(|d| {
+            matches!(
+                d.code.as_str(),
+                "inventory.discovery" | "environment.unavailable" | "environment.user_unavailable"
+            )
+        })
+        || s.jdks.iter().any(|j| j.managed && !j.alias_valid)
+    {
+        return Err("Cannot verify installed products and their aliases".into());
+    }
+    let keep: Vec<_> = s.jdks.iter().filter(|j| key(j) != *predecessor).collect();
+    let data = serde_json::to_vec(&(keep, &s.current.aliases))
+        .map_err(|_| "Cannot record the surviving installation identities")?;
+    store::fingerprint(&data)
+}
+
+fn verify_default(c: &Config, r: &Records, s: &Snapshot, old: Option<&Jdk>) -> Checked<()> {
+    let mut expected = None;
+    if c.default.strategy != DefaultStrategy::Manual {
+        let active = r
+            .machine
+            .active
+            .as_ref()
+            .ok_or("Missing verified default")?;
+        let j = target(s, active)?
+            .filter(|j| j.managed && j.alias_valid)
+            .ok_or("The selected default is no longer verified")?;
+        if !s
+            .current
+            .aliases
+            .iter()
+            .any(|a| a.scope == "system" && a.home.as_ref() == Some(&j.home))
+            || c.environment.manage_java_home
+                && !s
+                    .current
+                    .machine_java_home
+                    .as_ref()
+                    .is_some_and(|path| same_home(path, &j.home))
+        {
+            return Err("The current alias or machine JAVA_HOME changed".into());
+        }
+        if c.environment.manage_path {
+            expected = Some(j.home.as_path());
+        }
+    }
+    integrations::verify_retirement_path(expected, old.map(|j| j.home.as_path()))
+}
+
+fn refreshed(t: &Transition, support: &Support) -> Checked<()> {
+    let Some(&end) = support.ended.get(&t.predecessor) else {
+        return Err("Missing fresh EOL confirmation".into());
+    };
+    // A later Oracle end date can extend the overlap. Have the next run
+    // persist that date before considering removal. Temurin supplies only
+    // the time of observation, so keep the first confirmed observation.
+    if t.predecessor.vendor == "oracle" && t.eol_at.is_none_or(|saved| end > saved)
+        || !support.lines.contains_key(&t.successor)
+    {
+        return Err("Vendor evidence changed before retirement. Refresh maintenance.".into());
+    }
+    Ok(())
+}
+
+fn check_aliases(c: &Config, r: &Records, j: &Jdk) -> Checked<()> {
+    let root = j.home.parent().ok_or("Missing vendor root")?;
+    let latest = root.join("latest");
+    let standard = latest.join(format!("jdk-{}", j.major));
+    if j.vendor == "oracle" && !same_path(&standard, &j.alias) {
+        return Err("Oracle removal requires the vendor's standard major junction".into());
+    }
+    // Disabled link management does not release an existing reference.
+    // Check both configured and conventional names, plus past ownership.
+    let candidates = [
+        standard,
+        latest.join("jdk-current"),
+        root.join(&c.links.vendor_directory)
+            .join(&c.links.vendor_current),
+        c.links.root.join(&c.links.current),
+    ];
+    for path in candidates
+        .iter()
+        .chain(r.machine.links.iter().map(|l| &l.path))
+    {
+        if !same_path(path, &j.alias) && same_home(path, &j.home) {
+            return Err(format!(
+                "Another alias references the product: {}",
+                path.display()
+            ));
+        }
+    }
+    if r.machine
+        .links
+        .iter()
+        .any(|l| !same_path(&l.path, &j.alias) && same_path(&l.target, &j.home))
+    {
+        return Err("Reconcile previously managed links before retiring this product".into());
+    }
+    Ok(())
 }
 
 fn ready(run: &Run<'_>, t: &Transition, r: &Records, h: &Host, s: &Snapshot) -> Checked<()> {
@@ -109,21 +207,24 @@ fn ready(run: &Run<'_>, t: &Transition, r: &Records, h: &Host, s: &Snapshot) -> 
     }
     let j = target(s, &t.predecessor)?.ok_or("Missing predecessor")?;
     references(run.c, s, r, j, true)?;
-    if h.machine_path
-        .iter()
-        .chain(&h.process_path)
-        .any(|p| same_home(p, &j.home.join("bin")))
+    check_aliases(run.c, r, j)?;
+    if s.current.check_patch_path(j).is_err()
+        || h.machine_path
+            .iter()
+            .chain(&h.process_path)
+            .any(|p| same_home(p, &j.home.join("bin")))
         || h.process_java_home
             .as_ref()
             .is_some_and(|p| same_home(p, &j.home))
     {
         return Err("PATH or the running shell references the old release".into());
     }
+    verify_default(run.c, r, s, Some(j))?;
     platform::managed_home(&j.home)?;
     in_use::ensure_idle(&j.home)
 }
 
-pub(super) fn attempt(run: &Run<'_>, t: &Transition) -> Checked<()> {
+pub(super) fn attempt(run: &Run<'_>, t: &Transition, result: &mut Report) -> Checked<()> {
     let store = run.store;
     let view = store.read()?;
     let records = Records::decode(&view)?;
@@ -133,6 +234,13 @@ pub(super) fn attempt(run: &Run<'_>, t: &Transition) -> Checked<()> {
     ready(run, t, &records, &h, &s)?;
     let j = target(&s, &t.predecessor)?.ok_or("Missing predecessor")?;
     let reg = j.registration.as_ref().ok_or("Missing registration")?;
+    let winget = Winget::probe(&c.network)?;
+    winget
+        .qualified_removal(&t.predecessor, &reg.product_code, &reg.version)
+        .map_err(|e| format!("{} at {}. {e}", reg.version, j.home.display()))?;
+    let check_alias = integrations::guard_retirement(j)?;
+    let baseline = survivors(&s, &t.predecessor)?;
+    let environment = integrations::capture_environment()?;
     let mut next = records.clone();
     let alias = if j.vendor == "temurin" {
         let link = records
@@ -177,33 +285,63 @@ pub(super) fn attempt(run: &Run<'_>, t: &Transition) -> Checked<()> {
             e.warnings.join(" ")
         ));
     }
-    qualified(&t.predecessor).map_err(|e| format!("{description}. {e}"))?;
-    let winget = Winget::probe(&c.network)?;
     run.authority.retirement.approve(&description)?;
-    let check = || {
+    // Do network requests before staging XML. The WinGet adapter repeats the
+    // product and pin checks before the final, local-only launch guard.
+    let refreshed_at = now();
+    refreshed(t, &Support::fetch(c, &s, refreshed_at))?;
+    let check = |current: &Records| -> Checked<()> {
         (run.authority.check)()?;
         if store.read()? != view {
             return Err("Ownership changed after review".into());
         }
         let h = host::capture()?;
-        let s = records.observe(c, &h);
-        ready(run, t, &records, &h, &s)
+        let s = current.observe(c, &h);
+        ready(run, t, current, &h, &s)?;
+        check_alias()?;
+        if survivors(&s, &t.predecessor)? != baseline
+            || integrations::capture_environment()? != environment
+        {
+            return Err(
+                "Another installation, alias or machine setting changed after review".into(),
+            );
+        }
+        let at = now();
+        if at < refreshed_at || run.catalog.get(&t.successor, at).is_err() {
+            return Err("Clock changed or successor evidence expired".into());
+        }
+        Ok(())
     };
-    check()?;
+    check(&records)?;
     let mut op = Journal {
         sid: store.sid.clone(),
         base: view.revision.clone(),
         next,
         key: t.predecessor.clone(),
         code: t.product_code.clone(),
+        home: j.home.clone(),
+        major_alias: j.alias.clone(),
+        survivors: baseline.clone(),
         alias,
         xml: edit.as_ref().map(RetirementXml::capture).transpose()?,
         installation,
-        environment: integrations::capture_environment()?,
+        environment: environment.clone(),
         phase: Phase::Staging,
     };
     let journal = path(store);
     store::save(&journal, &op)?;
+    result.plan.actions.push(Action {
+        kind: "retire",
+        target: op.key.clone(),
+        reason: "Verified successor and completed retention period".into(),
+        policy: "policy.retirement",
+        from: Some(reg.version.clone()),
+        to: None,
+        outcome: "unverified",
+        depends_on: vec![],
+        path: Some(j.home.display().to_string()),
+    });
+    let row = result.plan.actions.last_mut().unwrap();
     if let Some(edit) = &edit {
         if installation {
             platform::machine_target(&edit.file)?
@@ -215,53 +353,128 @@ pub(super) fn attempt(run: &Run<'_>, t: &Transition) -> Checked<()> {
         product_code: op.code.clone(),
         installed: reg.version.clone(),
     };
+    // Keep the original package binding for the last eligibility check.
+    // Only the staged entry should have disappeared from Maven.
+    let mut staged = records.clone();
+    staged.replace_entries(c, op.next.entries(c).to_vec());
+    op.phase = Phase::Launching;
     let before_launch = || {
-        (run.authority.check)()?;
-        if store.read()? != view {
-            return Err("State changed during retirement".into());
-        }
-        let host = host::capture()?;
-        let s = op.next.observe(c, &host);
-        if incomplete(&s)
-            || !target(&s, &t.successor)?.is_some_and(|j| j.managed && j.alias_valid)
-            || s.maven
-                .entries
-                .iter()
-                .any(|row| same_home(&row.home, &j.home))
-        {
-            return Err("Product or Maven references changed after staging".into());
-        }
-        let mut fresh = records.clone();
-        fresh.replace_entries(c, op.next.entries(c).to_vec());
-        ready(run, t, &fresh, &host, &fresh.observe(c, &host))?;
+        check(&staged)?;
         if let Some(xml) = &op.xml {
             xml.verify_removed()?
         }
-        let support = Support::fetch(c, &fresh.observe(c, &host), now());
-        if !support.ended.contains_key(&t.predecessor) || !support.lines.contains_key(&t.successor)
-        {
-            return Err("Vendor evidence changed before retirement".into());
-        }
+        store::save(&journal, &op)?;
         (run.authority.check)()
     };
-    op.phase = Phase::Launching;
-    store::save(&journal, &op)?;
     let outcome = winget.change_authorized(&action, &before_launch);
-    op.phase = match outcome {
-        Ok(Outcome::Success) => Phase::Removed,
-        Ok(Outcome::Restart) => Phase::Restart(now()),
-        Ok(Outcome::Failed(_) | Outcome::Indeterminate(_)) => {
-            return Err("Uncertain uninstall result. Inspect products before repair.".into());
+    op.phase = phase_after(&outcome, now());
+    store::save(&journal, &op)?;
+    match outcome {
+        Ok(Outcome::Success) => {
+            recover(store, run.writer, c)?;
+            row.outcome = "retired";
+            Ok(())
+        }
+        Ok(Outcome::Restart) => {
+            result.exit_code = 5;
+            Err("Restart required. Restart Windows, then run repair --apply.".into())
+        }
+        Ok(Outcome::Indeterminate(reason)) => {
+            result.exit_code = 4;
+            Err(format!(
+                "{reason}. Unconfirmed uninstall. Inspect products before repair."
+            ))
+        }
+        Ok(Outcome::Failed(reason)) => {
+            result.exit_code = 4;
+            recover(store, run.writer, c).map_err(|e| format!("{reason}. {e}"))?;
+            Err(format!(
+                "{reason}. Original product verified and staged references restored."
+            ))
         }
         Err(reason) => {
-            op.phase = Phase::Rejected;
-            store::save(&journal, &op)?;
             recover(store, run.writer, c)?;
-            return Err(reason);
+            row.outcome = "deferred";
+            Err(reason)
         }
-    };
-    store::save(&journal, &op)?;
-    recover(store, run.writer, c)
+    }
+}
+
+fn phase_after(outcome: &Checked<Outcome>, at: u64) -> Phase {
+    match outcome {
+        Ok(Outcome::Success) => Phase::Removed,
+        Ok(Outcome::Restart) => Phase::Restart(at),
+        Ok(Outcome::Indeterminate(_)) => Phase::Launching,
+        Ok(Outcome::Failed(_)) => Phase::Failed,
+        Err(_) => Phase::Rejected,
+    }
+}
+
+fn intact(s: &Snapshot, k: &Key, code: &str, home: &std::path::Path) -> Checked<()> {
+    // Observe against the original ownership record. Matching the GUID alone
+    // would accept a different MSI version, runtime or installation directory.
+    if !target(s, k)?.is_some_and(|j| {
+        j.managed
+            && j.alias_valid
+            && same_path(&j.home, home)
+            && j.registration
+                .as_ref()
+                .is_some_and(|p| p.product_code == code)
+    }) {
+        return Err(
+            "Retirement target changed. Inspect the original product and XML backup.".into(),
+        );
+    }
+    Ok(())
+}
+
+fn verify_cleanup(s: &Snapshot, home: &std::path::Path, alias: &std::path::Path) -> Checked<()> {
+    // Oracle owns its junction. Never try to remove a surviving link
+    // ourselves or replay removal of an alias recreated after a crash.
+    if !matches!(alias.symlink_metadata(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        || s.maven
+            .entries
+            .iter()
+            .any(|row| same_path(&row.home, home) || same_path(&row.home, alias))
+    {
+        return Err(
+            "Inspect a remaining major alias or Maven reference to the retired product".into(),
+        );
+    }
+    Ok(())
+}
+
+impl Journal {
+    fn verify_survivors(&self, s: &Snapshot) -> Checked<()> {
+        if survivors(s, &self.key)? != self.survivors
+            || s.diagnostics
+                .iter()
+                .any(|d| d.code == "maven.ownership_conflict")
+        {
+            return Err(
+                "Inspect changed surviving installations, aliases and Maven entries".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn removed(&self, c: &Config) -> Checked<Snapshot> {
+        let h = host::capture()?;
+        let s = self.next.observe(c, &h);
+        if target(&s, &self.key)?.is_some()
+            || h.registrations
+                .iter()
+                .any(|p| p.product_code.eq_ignore_ascii_case(&self.code))
+            || !matches!(self.home.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err("Removal was not verified. Review the remaining product.".into());
+        }
+        #[cfg(windows)]
+        platform::verify_key_absent(&self.code)?;
+        self.verify_survivors(&s)?;
+        Ok(s)
+    }
 }
 
 /// Never launch a process from recovery. Retain ambiguous outcomes for review.
@@ -279,57 +492,64 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
     {
         return Err("Ownership changed during retirement".into());
     }
-    let h = host::capture()?;
-    let s = crate::inspect(c, &h);
-    if incomplete(&s) {
-        return Err("Incomplete inventory during retirement recovery".into());
-    }
     match op.phase {
-        Phase::Launching=>return Err("Unconfirmed uninstall. Inspect installer status and retained backups. No action replayed.".into()),
-        Phase::Staging|Phase::Rejected=>{
-            if !target(&s,&op.key)?.and_then(|j|j.registration.as_ref()).is_some_and(|p|p.product_code==op.code){
-                return Err("Retirement target changed. Check the XML backup.".into())
-            }
-            if let Some(xml)=&op.xml {xml_access(store,op.installation,|dir|xml.undo(dir))?}
+        Phase::Launching => {
+            return Err("Unconfirmed uninstall. Inspect installer status and retained backups. No action replayed.".into());
         }
-        Phase::Restart(at) if !restarted_since(at)=>return Err("Restart before completing retirement".into()),
-        _=>{
-            if target(&s,&op.key)?.is_some() || h.registrations.iter().any(|p|p.product_code==op.code){
-                return Err("Removal was not verified. Review the remaining product.".into())
+        Phase::Staging | Phase::Rejected | Phase::Failed => {
+            let original = Records::decode(&view)?;
+            let s = original.observe(c, &host::capture()?);
+            intact(&s, &op.key, &op.code, &op.home)?;
+            if let Some(xml) = &op.xml {
+                if op.installation {
+                    let file = original
+                        .machine
+                        .installation
+                        .iter()
+                        .find(|r| r.major == op.key.major && r.vendor == op.key.vendor)
+                        .ok_or("Missing original installation Maven record")?;
+                    platform::machine_target(&file.file)?;
+                }
+                xml_access(store, op.installation, |dir| xml.undo(dir))?;
             }
-            if !matches!(op.phase,Phase::Restored){
+            if op.phase == Phase::Failed {
                 integrations::restore_environment(&op.environment)?;
-                if let Some(a)=&op.alias{a.remove()?}
-                op.phase=Phase::Restored;
-                store::save(&journal,&op)?;
+                let verified = original.observe(c, &host::capture()?);
+                intact(&verified, &op.key, &op.code, &op.home)?;
+                op.verify_survivors(&verified)?;
+                verify_default(c, &original, &verified, None)?;
             }
-            if let Some(xml)=&op.xml{xml.verify_removed()?}
-            let verified=op.next.observe(c,&host::capture()?);
-            if incomplete(&verified) || verified.jdks.iter().any(|j|j.managed && !j.alias_valid)
-                || verified.diagnostics.iter().any(|d|d.code=="maven.ownership_conflict"){
-                return Err("Inspect surviving managed installations and integrations".into())
+        }
+        Phase::Restart(at) if !restarted_since(at) => {
+            return Err("Restart before completing retirement".into());
+        }
+        Phase::Removed | Phase::Restart(_) | Phase::Restored => {
+            if op.phase != Phase::Restored {
+                op.removed(c)?;
+                integrations::restore_environment(&op.environment)?;
+                if let Some(a) = &op.alias {
+                    a.remove()?;
+                }
+                op.phase = Phase::Restored;
+                store::save(&journal, &op)?;
             }
-            if view.revision==op.base{op.next.publish(writer,&view)?}
+            if let Some(xml) = &op.xml {
+                xml.verify_removed()?;
+            }
+            let verified = op.removed(c)?;
+            verify_cleanup(&verified, &op.home, &op.major_alias)?;
+            if integrations::capture_environment()? != op.environment {
+                return Err("Machine settings changed during retirement recovery".into());
+            }
+            verify_default(c, &op.next, &verified, None)?;
+            if view.revision == op.base {
+                op.next.publish(writer, &view)?;
+            }
         }
     }
     fs::remove_file(journal).map_err(|e| e.to_string())
 }
 
-#[test]
-fn retirement_needs_both_provider_evidence_and_separate_authority() {
-    for vendor in ["oracle", "temurin"] {
-        assert!(qualified(&Key::new(26, vendor)).is_err());
-    }
-    assert!(Retirement::Disabled.approve("product").is_err());
-    assert!(
-        Retirement::Interactive(&|_| Ok(false))
-            .approve("product")
-            .is_err()
-    );
-    assert!(
-        Retirement::Interactive(&|s| Ok(s == "specific"))
-            .approve("specific")
-            .is_ok()
-    );
-    assert!(Retirement::Full.approve("product").is_ok());
-}
+#[cfg(test)]
+#[path = "retire_tests.rs"]
+mod tests;

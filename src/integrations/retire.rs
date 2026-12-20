@@ -3,6 +3,43 @@
 use super::*;
 use std::hash::{BuildHasher, RandomState};
 
+/// Bind the reviewed alias and physical directory to their original file IDs.
+/// This guard is read-only, including for an installer-owned Oracle junction.
+pub(crate) fn guard_retirement(j: &Jdk) -> Result<impl Fn() -> Result<(), String> + use<>, String> {
+    let mut checks = Changes::default();
+    let kind = (cfg!(windows) && j.vendor == "oracle").then_some(Kind::Junction);
+    checks.guard(&j.alias, &j.home, kind)?;
+    Ok(move || checks.verify_reused_links())
+}
+
+/// The process PATH can predate a default change. Verify both tools in a
+/// newly built user environment and also check entries after the first match.
+pub(crate) fn verify_retirement_path(
+    default: Option<&Path>,
+    predecessor: Option<&Path>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let path = windows::user_path()?;
+        let dirs: Vec<_> = std::env::split_paths(&path).collect();
+        if let Some(home) = predecessor {
+            let bin = home.join("bin");
+            if dirs.iter().any(|p| same_home(p, &bin)) {
+                return Err("Fresh user PATH still references the predecessor".into());
+            }
+        }
+        if let Some(home) = default {
+            verify_commands(home, &dirs)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (default, predecessor);
+        Err("Verifying a live user PATH requires Windows".into())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AliasRetirement {
@@ -172,8 +209,15 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let link = fixture(temp.path());
         let guard = AliasRetirement::capture(&link).unwrap();
+        let (_, mut snapshot) = crate::retention::tests::sample(&[26]);
+        let j = &mut snapshot.jdks[0];
+        j.alias = link.path.clone();
+        j.home = link.target.clone();
+        let before_launch = guard_retirement(j).unwrap();
+        before_launch().unwrap();
         platform::rename(&link.path, &link.path.with_file_name("other")).unwrap();
         platform::create(&link.path, link.kind, &link.raw).unwrap();
+        assert!(before_launch().is_err());
         assert!(guard.remove().is_err());
         assert!(same_home(&link.path, &link.target));
         remove_owned(&link).unwrap();

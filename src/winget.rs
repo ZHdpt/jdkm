@@ -9,6 +9,7 @@ use serde::Serialize;
 mod execute;
 #[cfg(windows)]
 mod process;
+mod qualification;
 pub use execute::{Outcome, PackageOperation};
 
 #[derive(Clone, Debug, Serialize)]
@@ -33,8 +34,10 @@ fn supports(help: &str, flag: &str) -> bool {
 pub struct Winget {
     run: Runner,
     mutate: Mutator,
+    msi_removal_build: fn(&str) -> Result<(u32, u32), String>,
     network: Network,
     output_locale: bool,
+    removal_details: bool,
     pins_supported: bool,
 }
 
@@ -83,6 +86,7 @@ impl Winget {
             }
         }
         let mut output_locale = true;
+        let mut removal_details = false;
         let mut pins_supported = true;
         for cmd in [
             &["show", "--help"][..],
@@ -98,6 +102,9 @@ impl Winget {
                 Err(e) => return Err(e),
             };
             let has = |flag: &str| supports(&help, flag);
+            if cmd[0] == "list" {
+                removal_details = has("--details") && has("--output-locale");
+            }
             let extra: &[&str] = match cmd[0] {
                 "show" => &["--versions", "--version", "--architecture", "--scope"],
                 "list" => &["--scope"],
@@ -120,8 +127,10 @@ impl Winget {
         Ok(Self {
             run,
             mutate: Box::new(|_| Err("No authorized WinGet mutation runner".into())),
+            msi_removal_build: crate::platform::msi_removal_build,
             network: network.clone(),
             output_locale,
+            removal_details,
             pins_supported,
         })
     }
@@ -137,7 +146,7 @@ impl Winget {
             "--disable-interactivity",
         ]);
         args.extend_from_slice(options);
-        if self.output_locale {
+        if self.output_locale || self.removal_details && options.contains(&"--details") {
             args.extend(["--output-locale", "en-US"])
         }
         self.route(&mut args)?;
@@ -195,7 +204,7 @@ impl Winget {
 
 // HRESULT values from the WinGet project's AppInstallerErrors.h.
 #[cfg(any(windows, test))]
-fn failure(code: u32) -> String {
+fn known_failure(code: u32) -> Option<&'static str> {
     let reason = match code {
         0x8A150002 => "rejected query options. Check client capabilities and proxy policy",
         0x8A150005 | 0x8A150077 | 0x8A15010C | 1223 | 1602 => "cancelled",
@@ -210,9 +219,17 @@ fn failure(code: u32) -> String {
         0x8A15002B => "no applicable update",
         0x8A15003A => "blocked by policy. Check ProxyCommandLineOptions for network overrides",
         0x8A150041 | 0x8A150046 => "package or source agreements required",
+        _ => return None,
+    };
+    Some(reason)
+}
+
+#[cfg(any(windows, test))]
+fn failure(code: u32) -> String {
+    let reason = match code {
         0x8A150109..=0x8A15010B | 3010 | 1641 => "restart required",
-        0x80072EE2 => "request timed out",
-        _ => "command failed. Check source, network and policy",
+        0x80072EE2 | 0x800705B4 | 1460 => "request timed out",
+        _ => known_failure(code).unwrap_or("command failed. Check source, network and policy"),
     };
     format!("WinGet {reason} (0x{code:08X})")
 }

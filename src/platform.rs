@@ -46,6 +46,13 @@ mod windows {
         },
     };
 
+    use winreg::{
+        RegKey,
+        enums::{
+            HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+            REG_DWORD,
+        },
+    };
     type Checked<T> = Result<T, String>;
 
     struct Handle(HANDLE);
@@ -591,21 +598,18 @@ mod windows {
         Ok(())
     }
 
-    fn desktop_target() -> Checked<()> {
+    fn desktop_target() -> Checked<(u32, RegKey)> {
         use windows_sys::Win32::System::SystemInformation::{
-            GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, SYSTEM_INFO,
+            IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_UNKNOWN,
         };
-        use winreg::{
-            RegKey,
-            enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
-        };
-        let mut info = SYSTEM_INFO::default();
-        // SAFETY: Windows fills the writable structure, including the
-        // documented processor-architecture member of the first union.
-        let native = unsafe {
-            GetNativeSystemInfo(&mut info);
-            info.Anonymous.Anonymous.wProcessorArchitecture
-        };
+        let mut process = 0;
+        let mut native = 0;
+        // GetNativeSystemInfo can report emulated x64 on ARM64.
+        // SAFETY: both outputs are writable and the process handle is borrowed.
+        let x64 = cfg!(target_arch = "x86_64")
+            && unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) } != 0
+            && process == IMAGE_FILE_MACHINE_UNKNOWN
+            && native == IMAGE_FILE_MACHINE_AMD64;
         let key = RegKey::predef(HKEY_LOCAL_MACHINE)
             .open_subkey_with_flags(
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
@@ -617,17 +621,48 @@ mod windows {
             .get_value("CurrentMajorVersionNumber")
             .unwrap_or_default();
         let build: String = key.get_value("CurrentBuildNumber").unwrap_or_default();
-        if !super::supported_desktop(
-            &kind,
-            major,
-            build.parse().unwrap_or_default(),
-            cfg!(target_arch = "x86_64") && native == PROCESSOR_ARCHITECTURE_AMD64,
-        ) {
+        let build = build.parse().unwrap_or_default();
+        if !super::supported_desktop(&kind, major, build, x64) {
             return Err(
                 "Unsupported system. Writes require Windows 10 22H2 or Windows 11 on x64.".into(),
             );
         }
-        Ok(())
+        Ok((build, key))
+    }
+
+    fn uninstall_key(code: &str, view: u32) -> std::io::Result<RegKey> {
+        let path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{code}");
+        RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(path, KEY_QUERY_VALUE | view)
+    }
+
+    fn absent(code: &str, view: u32) -> bool {
+        uninstall_key(code, view).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    /// Discovery skips incomplete registrations. Recovery must verify that
+    /// even an empty key has disappeared from both machine views.
+    pub(crate) fn verify_key_absent(code: &str) -> Checked<()> {
+        if absent(code, KEY_WOW64_64KEY) && absent(code, KEY_WOW64_32KEY) {
+            Ok(())
+        } else {
+            Err("The original MSI registration remains or cannot be inspected".into())
+        }
+    }
+
+    /// WinGet also searches the 32-bit machine view. A GUID alone doesn't
+    /// establish that the selected uninstall entry uses Windows Installer.
+    pub(crate) fn msi_removal_build(code: &str) -> Checked<(u32, u32)> {
+        let (build, os) = desktop_target()?;
+        let revision = os
+            .get_value("UBR")
+            .map_err(|_| "Cannot verify Windows update revision")?;
+        let msi = uninstall_key(code, KEY_WOW64_64KEY)
+            .and_then(|key| key.get_raw_value("WindowsInstaller"))
+            .is_ok_and(|v| v.vtype == REG_DWORD && v.bytes.as_ref() == 1u32.to_le_bytes());
+        if !msi || !absent(code, KEY_WOW64_32KEY) {
+            return Err("Cannot verify a unique x64 machine Windows Installer registration".into());
+        }
+        Ok((build, revision))
     }
 
     pub fn check_operator() -> Checked<()> {
@@ -758,6 +793,10 @@ pub use windows::*;
 mod unsupported {
     use crate::{config::Config, host::Host};
     use std::path::{Path, PathBuf};
+    #[cfg(test)]
+    pub(crate) fn msi_removal_build(_: &str) -> Result<(u32, u32), String> {
+        Err("Windows required".into())
+    }
     pub fn locations() -> Result<(PathBuf, PathBuf, String), String> {
         Err("Live ownership requires Windows".into())
     }

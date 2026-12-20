@@ -191,18 +191,19 @@ impl Run<'_> {
             records.publish(self.writer, &view)?;
         }
         for t in &records.machine.transitions {
-            result.plan.warnings.push(t.notice(self.c));
             if matches!(self.authority.retirement, Retirement::Disabled) {
+                result.plan.warnings.push(t.notice(self.c));
                 continue;
             }
             (self.authority.check)()?;
-            match retire::attempt(self, t) {
+            match retire::attempt(self, t, result) {
                 Ok(()) => result.plan.warnings.push(Diagnostic::warning(
                     "retention.retired",
                     format!("Retired {} {}", t.predecessor.vendor, t.predecessor.major),
                 )),
-                Err(e) if retire::pending(self.store)? => return Err(e),
+                Err(e) if result.exit_code >= 4 || retire::pending(self.store)? => return Err(e),
                 Err(e) => {
+                    result.plan.warnings.push(t.notice(self.c));
                     let msg = format!(
                         "Keep {} {} ({}). {e}",
                         t.predecessor.vendor, t.predecessor.major, t.product_code

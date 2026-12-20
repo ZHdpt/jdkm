@@ -169,6 +169,18 @@ impl Records {
         }
     }
 
+    /// A change of Maven target does not release a previous file's references.
+    pub(crate) fn has_inactive_entry(&self, c: &Config, j: &Jdk) -> bool {
+        let inactive = if c.maven.target == "installation" {
+            &self.user.entries
+        } else {
+            &self.machine.installation
+        };
+        inactive.iter().any(|row| {
+            (row.vendor == j.vendor && row.major == j.major) || same_path(&row.alias, &j.alias)
+        })
+    }
+
     pub fn replace_entries(&mut self, c: &Config, entries: Vec<Record>) {
         if c.maven.target == "installation" {
             self.machine.installation = entries;

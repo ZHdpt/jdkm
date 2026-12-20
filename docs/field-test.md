@@ -1,4 +1,6 @@
-# Windows Sandbox field test
+# Windows Sandbox field test for RC1
+
+For the subsequent exact removals and uninterrupted patch trial, see [RC2 qualification](qualification.md).
 
 20 December 2026 · Windows client x64 build 26100.10270 · signed-in, elevated disposable account · 1.0.0-rc.1
 
@@ -49,7 +51,7 @@ The earlier preview missed that physical PATH reference. The corrected candidate
 
 WinGet verified and ran the Temurin upgrade. The pre-fix CLI exited 4 and retained an `Installed` journal. WinGet's catalog offered `17.0.21.102`. The actual MSI and `winget list` both reported `17.0.21.10002`. The release file, MSI display name and approved installer URL all identified `17.0.21.1+2`. The initial verification had treated the two packaging revisions as contradictory.
 
-The corrected build checked both encodings against the independently verified runtime and build. It recovered using `repair --offline --apply` without running the installer again. This was a real upgrade followed by recovery across builds. A complete uninterrupted upgrade with the final executable remains untested.
+The corrected build checked both encodings against the independently verified runtime and build. It recovered using `repair --offline --apply` without running the installer again. This was a real upgrade followed by recovery across builds. This run did not exercise an uninterrupted upgrade with the final RC1 executable.
 
 | Postcondition | Observation |
 | --- | --- |
@@ -70,4 +72,4 @@ The final source passed formatting, strict Clippy, 163 Windows tests and 159 Ubu
 
 ## Scope limits
 
-The guest covered one Windows 11 build and one initiating account. No host JDK, machine environment, Maven profile or scheduled task was changed. The guest retained its two test JDKs and WinGet. No uninstall was attempted. Windows 10 22H2, an actual GA transition and overlap expiry, vendor-specific removal isolation, reboot recovery and a second account still require independent verification. See the [release matrix](roadmap.md#windows-release-matrix).
+The guest covered one Windows 11 build and one initiating account. No host JDK, machine environment, Maven profile or scheduled task was changed. The guest retained its two test JDKs and WinGet. RC1 did not test uninstallation, feature transitions, real overlap expiry, reboot recovery, a second account or Windows 10 22H2. See the [release matrix](roadmap.md#windows-release-matrix).

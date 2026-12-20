@@ -25,6 +25,7 @@ mod links;
 mod retire;
 pub use installer::{OriginalEnvironment, capture_environment, restore_environment};
 pub use retire::{AliasRetirement, remove_owned};
+pub(crate) use retire::{guard_retirement, verify_retirement_path};
 
 type Id = (u64, u64);
 

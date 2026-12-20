@@ -61,6 +61,18 @@ pub struct Report {
     pub products: Vec<Change>,
     pub exit_code: u8,
 }
+
+impl Report {
+    /// A later hold cannot obscure completed changes or a restart request.
+    fn finish(&mut self) {
+        if self.exit_code == 3
+            && (!self.products.is_empty()
+                || self.plan.actions.iter().any(|a| a.outcome == "retired"))
+        {
+            self.exit_code = 4;
+        }
+    }
+}
 #[derive(Serialize)]
 pub struct Change {
     pub key: Key,
@@ -115,6 +127,12 @@ pub(crate) fn references(
     if !j.alias_valid {
         return Err("Repair the major alias before a package change".into());
     }
+    if records.has_inactive_entry(c, j) {
+        return Err(
+            "A previously managed Maven file outside the current scope still references this JDK"
+                .into(),
+        );
+    }
     let owned = |p: &std::path::Path| records.machine.links.iter().any(|l| same_path(&l.path, p));
     if j.vendor == "temurin" && !owned(&j.alias) {
         return Err(format!(
@@ -159,6 +177,9 @@ pub(crate) fn references(
         .into_iter()
         .flatten()
     {
+        if removing && path.as_os_str().to_string_lossy().contains('%') {
+            return Err("Resolve variables in JAVA_HOME before retirement".into());
+        }
         if same_path(path, &j.home) || (removing && same_home(path, &j.home)) {
             return Err("JAVA_HOME still references this physical installation".into());
         }
@@ -509,7 +530,7 @@ pub fn apply(
             Err(reason) => {
                 result.plan.projected_default = None;
                 result.plan.blockers.push(reason);
-                result.exit_code = if result.products.is_empty() { 3 } else { 4 };
+                result.exit_code = 3;
                 action.outcome = "deferred";
                 break;
             }
@@ -527,11 +548,7 @@ pub fn apply(
                 result.plan.projected_default = None;
                 result.plan.blockers.push(format!("{}: {reason}", e.id));
                 action.outcome = if code == 3 { "deferred" } else { "unverified" };
-                result.exit_code = if code == 3 && !result.products.is_empty() {
-                    4
-                } else {
-                    code
-                };
+                result.exit_code = code;
                 break;
             }
         }
@@ -546,14 +563,13 @@ pub fn apply(
             authority,
         };
         if let Err(reason) = run.finish(enrolled, successor.as_ref(), &mut result) {
-            result.exit_code = if result.products.is_empty() && !pending(store)? {
-                3
-            } else {
-                4
-            };
+            if result.exit_code < 4 {
+                result.exit_code = if pending(store)? { 4 } else { 3 };
+            }
             result.plan.blockers.push(reason);
         }
     }
+    result.finish();
     Ok(result)
 }
 
@@ -619,6 +635,81 @@ mod tests {
             e.pinned = None;
             assert!(precondition(&c, &r, &s, &e, false).is_err());
         }
+    }
+    #[test]
+    fn retirement_does_not_assume_an_unexpanded_java_home_is_unrelated() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tools = StandIns::default();
+        let host = six_jdks(root.path(), &mut tools);
+        let mut c = Config::default();
+        c.links.root = root.path().join("global");
+        let r = adopted(&c, &host, true, true);
+        let mut s = r.observe(&c, &host);
+        let k = candidate().key;
+        references(&c, &s, &r, target(&s, &k).unwrap().unwrap(), true).unwrap();
+        let raw = PathBuf::from(r"%ProgramFiles%\Eclipse Adoptium\latest\jdk-17");
+        for machine in [true, false] {
+            s.current.machine_java_home = machine.then(|| raw.clone());
+            s.current.user_java_home = (!machine).then(|| raw.clone());
+            let j = target(&s, &k).unwrap().unwrap();
+            assert!(
+                references(&c, &s, &r, j, true)
+                    .unwrap_err()
+                    .contains("JAVA_HOME")
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_hold_is_partial_after_retirement_and_cannot_hide_a_restart() {
+        let mut report = Report {
+            exit_code: 3,
+            ..Report::default()
+        };
+        report.plan.actions.push(crate::plan::Action {
+            kind: "retire",
+            target: Key::new(26, "temurin"),
+            from: Some("26.0.2.101".into()),
+            to: None,
+            outcome: "deferred",
+            reason: String::new(),
+            policy: "policy.retirement",
+            depends_on: vec![],
+            path: None,
+        });
+        report.finish();
+        assert_eq!(report.exit_code, 3);
+        report.plan.actions[0].outcome = "retired";
+        report.finish();
+        assert_eq!(report.exit_code, 4);
+        report.exit_code = 5;
+        report.finish();
+        assert_eq!(report.exit_code, 5);
+    }
+
+    #[test]
+    fn changing_maven_scope_cannot_hide_a_previous_owned_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tools = StandIns::default();
+        let host = six_jdks(root.path(), &mut tools);
+        let mut c = Config::default();
+        c.links.root = root.path().join("global");
+        let mut r = adopted(&c, &host, true, true);
+        let s = r.observe(&c, &host);
+        let j = target(&s, &candidate().key).unwrap().unwrap();
+        assert!(!r.has_inactive_entry(&c, j));
+        let original = r.entries(&c).to_vec();
+        c.maven.target = "installation".into();
+        assert!(r.has_inactive_entry(&c, j));
+        assert!(
+            references(&c, &s, &r, j, true)
+                .unwrap_err()
+                .contains("outside the current scope")
+        );
+        r.replace_entries(&c, original);
+        c.maven.target = "user".into();
+        assert!(r.has_inactive_entry(&c, j));
+        assert!(references(&c, &s, &r, j, false).is_err());
     }
     #[test]
     fn upgrade_rebinds_only_the_verified_new_product_and_home() {

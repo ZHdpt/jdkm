@@ -1,8 +1,8 @@
 # zhdpt jdkm
 
-**1.0.0-rc.1 development candidate · 20 December 2026 · M6 opt-in scheduling and distribution**
+**1.0.0-rc.2 development candidate · 20 December 2026 · Exact retirement for two tested JDK 26 products**
 
-`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. Removal remains unqualified and disabled.
+`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. Only two [exact MSI products](docs/qualification.md#qualified-products) qualify for retirement on the tested Windows and WinGet builds. Scheduling remains opt-in and defaults to `patch`.
 
 ## Start with read-only commands
 
@@ -31,7 +31,8 @@ The last command previews adoption. **Bare `jdkm` can now start an interactive s
 
 | Document | What it covers |
 | --- | --- |
-| [Windows Sandbox field test](docs/field-test.md) | Guest results, field fixes and unverified cases |
+| [RC2 qualification](docs/qualification.md) | Product codes, automatic retirement, patch upgrade and remaining checks |
+| [RC1 field test](docs/field-test.md) | Initial installation, patch recovery and scheduling |
 | [Release and scheduling](docs/m6.md) | Distribution, compatibility, scheduling, history and removal of the tool |
 | [Maintenance and retention](docs/m5.md) | Start a feature track and inspect fallback windows |
 | [Supervised package changes](docs/m4.md) | Install, patch and recover a verified package |

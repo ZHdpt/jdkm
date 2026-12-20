@@ -84,7 +84,7 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 - [x] Execute one exact approved install or upgrade at a time. Validate scope, package ID, architecture, version and observed physical home. Record any change in product code.
 - [ ] Test both vendors in disposable VM snapshots. Inspect each installer's environment and directory changes. Include a Temurin build with a changed folder and an Oracle build with an installer-owned junction. In `vendor-major` mode, verify both vendors for one major can be patched independently with separate aliases and Maven entries. Assert that the provider never passes `--location` and resolves the actual installation under the correct vendor parent.
 - [ ] Exercise blocked proxies, unavailable versions, source failures, installer cancellation, an ordinary WinGet pin, running Java processes, a foreign link, duplicate products, Windows restart requests and interrupted post-install integration.
-- [ ] Publish a candidate binary with a compatibility table, installation instructions, redacted example output and a recovery guide. Keep retirement disabled in this candidate.
+- [ ] Publish a candidate binary with a compatibility table, installation instructions, redacted example output and a recovery guide. Keep retirement disabled for every product and platform lacking exact removal evidence.
 
 **Demonstration.** Upgrade a lower major last. A fresh shell still selects the configured default. IDE-style stable paths and Maven toolchain selection resolve correctly. An injected failure leaves a precise recovery report. Running `update` again against the same successful fixture changes nothing.
 
@@ -105,7 +105,7 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 **Demonstration.** In the 26 → 27 fixture, verify 27 three days after 26 reaches EOL. Keep 26, its alias and its Maven entry usable for seven full days after verification. Requesting retirement at 167 hours and 59 minutes must leave 26 intact. At 168 hours recheck all prerequisites and authorization before removing only 26. In 24 → 25 → 26, reuse 25 and retain it as LTS. A failed transition never initiates removal of the predecessor.
 
-**Local evidence.** The [M5 guide](m5.md) records tested policy boundaries and the unqualified family hold. The live uninstall, restart and multi-account tests are still pending.
+**Local evidence.** The [M5 guide](m5.md) covers the retention boundary. [RC2 qualification](qualification.md) records precise targeting for two JDK 26 products in one x64 Windows 11 guest. Keep the broader removal milestone open for interactive confirmation, other builds, restarts and multi-account testing.
 
 **Decision point.** If exact removal cannot be proven for a package family, leave it installed and show a manual cleanup report. Do not advertise automatic retirement for that family.
 
@@ -120,11 +120,11 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 - [ ] Build the locked `x86_64-pc-windows-msvc` release. Publish `jdkm.exe` and a ZIP containing that same binary, example configuration, usage, compatibility and recovery guides. Verify checksums and include a dependency and license inventory, release notes and instructions for removing jdkm without breaking JDK paths.
 - [x] Assign a review cadence for provider behavior and support data. Recheck before every feature release and whenever vendor terms, WinGet output or installer behavior changes.
 
-**Candidate evidence.** [Operation and release notes](m6.md) cover the local build, supported scope and outstanding limitations. The initial M6 snapshot passed 154 Windows and 150 Ubuntu tests, including schedule definitions, all four permission levels, revocation, queue replacement, history redaction and expiry. The [final field report](field-test.md#final-candidate) records subsequent fixes, test counts and checks on the populated guest. Local packaging verifies both formats and every ZIP entry. No public release or desktop qualification is implied.
+**Candidate evidence.** [Operation and release notes](m6.md) cover the local build, supported scope and outstanding limitations. The initial M6 snapshot passed 154 Windows and 150 Ubuntu tests, including schedule definitions, all four permission levels, revocation, queue replacement, history redaction and expiry. The [RC1 field report](field-test.md#final-candidate) records the first patch recovery. The [RC2 report](qualification.md) covers the subsequent trials. Local packaging verifies both formats and every ZIP entry. No public release or desktop qualification is implied.
 
 ## Windows release matrix
 
-The same release candidate must pass on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below still require full qualification. The [sandbox field test](field-test.md) records partial evidence from one Windows 11 guest. Use separate disposable x64 environments with snapshots for machine-changing tests.
+The same release candidate must pass on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below still require full qualification. The [initial field test](field-test.md) and [RC2 trials](qualification.md) record partial evidence from one Windows 11 guest. Use separate disposable x64 environments with snapshots for machine-changing tests.
 
 | Qualification | Windows 10 22H2 x64 | Windows 11 x64 | Evidence to retain |
 | --- | --- | --- | --- |
