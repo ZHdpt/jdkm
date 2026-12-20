@@ -37,3 +37,9 @@ jobs:
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked
+      - name: Verify documentation and Windows distribution
+        if: runner.os == 'Windows' && matrix.rust == 'stable'
+        shell: pwsh
+        run: |
+          ./scripts/check-docs.ps1
+          ./scripts/package.ps1

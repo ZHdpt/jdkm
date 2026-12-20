@@ -2,27 +2,20 @@
 
 Evaluate technical proposals, including user suggestions, against the requirements and trade-offs before accepting them. Before planning new features, inspect the existing code, dependencies, tests and documentation for behavior that can be reused.
 
-## Start here
+## Working agreement
 
-- Check the current branch and working tree. Keep unrelated changes intact.
-- Read [design decisions](README.md#design-decisions), the relevant sections of the [design](docs/design.md) and the current [roadmap milestone](docs/roadmap.md#delivery-sequence). Use [glossary.md](glossary.md) for domain language. Update the glossary when a term or its meaning changes.
-- Distinguish approved behavior, implemented behavior, fixture results and verified operating-system behavior. Update milestone evidence as work lands. Do not mark a platform qualified based on a build or an inventory scan alone.
+- Inspect the branch and working tree. Preserve unrelated changes. Review the diff and checks for each milestone before committing.
+- Read the [decisions](README.md#design-decisions) and relevant [design](docs/design.md). Keep [glossary.md](glossary.md) current when terminology changes. Record evidence and deferred qualification separately in the [roadmap](docs/roadmap.md).
+- Keep one Rust package with portable policy and compiled-in platform adapters. Target Windows 10 22H2 and Windows 11 x64. Keep support evidence, package availability, ownership and permission separate.
 
-## Architecture and scope
+## Find the right code
 
-- Keep one Rust package `zhdpt-jdkm` with library code and a thin `jdkm` executable. Isolate Windows dependencies from portable policy and tests. Prefer small compiled-in adapters over runtime plugins.
-- Target Windows 10 22H2 x64 and Windows 11 x64. Use WinGet for machine-wide Oracle and Eclipse Temurin JDKs in their vendor-default locations. Keep vendor support, installer availability and OS qualification separate.
-- M1 covers local, read-only inventory and diagnostics. It must work without WinGet, Maven or Java execution, network access, elevation or first-run setup. Keep writes and scheduling in their planned milestones.
-- M2 permits explicit read-only WinGet and vendor queries. Use exact IDs, verify both sources and honor the same network choice throughout. Keep package availability separate from maintenance, ownership and authorization. Exercise [preview behavior](docs/m2.md) with fixtures. Keep online provider checks opt-in.
-- M3 adds approved local writes. See [the M3 guide](docs/m3.md). Bare `jdkm` can initialize. Use explicit observation commands for host checks. Keep ordinary tests in temporary roots with a simulated registry. Exercise real `--apply` operations only on an authorized disposable system. Recheck both the versioned state and the physical resources under the writer lock.
-- Preserve the separation of discovery, ownership and authorization. An existing JDK, link or Maven entry remains unmanaged until explicitly adopted. Reuse Oracle-owned junctions. Do not infer ownership from a package match, a path or configuration.
-- Preserve vendor choice on update. Protect LTS installations. Enforce confirmed EOL, verified succession, retention and current authority before retiring a tracked non-LTS. Scheduling starts disabled and defaults to patching when enabled. Only explicit full enrollment can permit unattended retirement.
-- Only change generated or adopted Maven entries. Preserve unrelated XML and project labels. Keep machine settings separate from the initiating user's files.
+- For installation, patching and retention, start at `src/plan/prepare.rs` and `src/packages.rs`. Reuse the start-of-run feature track and the locked observation. See [package recovery](docs/m4.md) and [retention](docs/m5.md).
+- For setup, defaults, links and Maven, follow [ownership](docs/m3.md) through `ownership.rs` and `repair.rs`. Preserve Oracle junctions, unowned resources and unrelated XML. Keep user files separate from machine writes.
+- For [scheduling and history](docs/m6.md), check `tasks::authorize`, `workflow/schedule.rs` and `history.rs`. Recovery must preserve uncertain outcomes. Redacted summaries never confer permission.
 
-## Verification
+## Verify
 
-- Once Cargo files exist, run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Use `cargo build --release --locked` to check the distributable build. Record unavailable checks or failures.
-- Exercise portable logic on Windows and Linux. Use synthetic fixtures with no personal information, credentials or local environment dumps. Test both success and failure behavior, including malformed inputs and ambiguous ownership.
-- For read-only milestones, use available local tests, portable fixtures and non-elevated Windows observations. Record unavailable hosted CI and disposable desktop checks as deferred. Keep both Windows targets in scope and distinguish a skipped check from a passing one.
-- Use the [Windows release matrix](docs/roadmap.md#windows-release-matrix) for privileged or machine-changing scenarios. Perform those tests on disposable machines. Do not modify the developer's JDKs, machine environment, Maven files or scheduled tasks during routine development.
-- Review the diff before committing. Keep examples, CLI contracts and tests aligned. Report actual checks and any gaps.
+- Use a developer shell with the [build prerequisites](docs/m1.md). Run `pwsh -NoProfile -File scripts/verify.ps1`. Add `-WorkspaceCache` only for a trusted checkout with the local SDK and crate caches. Add `-Package` on x64 Windows for the verified distribution. Each tree needs its own Cargo target directory.
+- Keep routine tests in temporary directories with synthetic data. Run portable tests on Linux as well. Report actual checks, failures and unavailable platforms.
+- On the development host use explicit observation commands such as `doctor --offline`. Bare `jdkm` can initialize. Reserve real `--apply`, installer changes, registry writes and live schedules for an authorized disposable system. See the [release matrix](docs/roadmap.md#windows-release-matrix).
