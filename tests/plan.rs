@@ -368,3 +368,30 @@ fn stale_or_conflicting_evidence_cannot_authorize_an_upgrade() {
     assert!(partial.blockers.iter().any(|b| b.contains("Downgrade")));
     assert!(partial.blockers.iter().any(|b| b.contains("17")));
 }
+
+#[test]
+fn later_physical_path_blocks_the_patch_in_preview_but_a_major_alias_is_safe() {
+    let mut case = Case::new(true);
+    let temp = tempfile::tempdir().unwrap();
+    let mut tools = StandIns::default();
+    let mut host = six_jdks(temp.path(), &mut tools);
+    let snapshot = inspect(&case.config, &host);
+    let j = snapshot.jdks.iter().find(|j| j.major == 17).unwrap();
+    let alias = j.alias.join("bin");
+    host.machine_path.push(j.home.join("bin"));
+    for held in [true, false] {
+        case.snapshot = inspect(&case.config, &host);
+        for j in &mut case.snapshot.jdks {
+            j.managed = true;
+        }
+        let plan = case.plan(Intent::Update, OBSERVED);
+        assert_eq!(
+            plan.blockers
+                .iter()
+                .any(|b| b.contains("Machine PATH") && b.contains("jdk-17")),
+            held
+        );
+        assert_eq!(plan.actions.iter().any(|a| a.target.major == 17), !held);
+        *host.machine_path.last_mut().unwrap() = alias.clone();
+    }
+}

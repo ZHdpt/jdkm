@@ -388,14 +388,7 @@ fn apply_one(
         precondition(c, &records, &s, e, store.has_other_users().map_err(hold)?).map_err(hold)?;
     if let Some(j) = target(&s, &e.key).map_err(hold)? {
         platform::managed_home(&j.home).map_err(hold)?;
-        if h.machine_path
-            .iter()
-            .any(|p| same_path(p, &j.home.join("bin")))
-        {
-            return Err(hold(
-                "Machine PATH directly references the affected physical home".into(),
-            ));
-        }
+        s.current.check_patch_path(j).map_err(hold)?;
         in_use::ensure_idle(&j.home).map_err(hold)?;
     }
     if prior.is_none() {

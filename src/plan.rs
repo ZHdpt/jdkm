@@ -555,9 +555,10 @@ impl Planner<'_> {
             Err(reason) => p.hold(&k, &reason),
             Ok(false) => {}
             Ok(true) => match e.pinned {
-                Some(false) => {
-                    p.package(e, "Newer verified same-vendor package", "policy.patch", c)
-                }
+                Some(false) => match self.snapshot.current.check_patch_path(j) {
+                    Ok(()) => p.package(e, "Newer verified same-vendor package", "policy.patch", c),
+                    Err(reason) => p.hold(&k, &reason),
+                },
                 Some(true) => p.warn("winget.pinned", format!("{} is pinned in WinGet", e.id)),
                 None => p.hold(&k, "WinGet pin status is unknown"),
             },

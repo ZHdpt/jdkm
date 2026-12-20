@@ -26,11 +26,30 @@ pub struct Current {
     pub user_java_home: Option<PathBuf>,
     pub process_java_home: Option<PathBuf>,
     pub machine_java: Option<PathBuf>,
+    /// Only matching inventory homes. Do not expose the rest of machine PATH.
+    #[serde(skip)]
+    physical_bins: Vec<PathBuf>,
     pub oracle_registered_home: Option<PathBuf>,
     pub java: Option<PathBuf>,
     pub javac: Option<PathBuf>,
     pub effective_home: Option<PathBuf>,
     pub aliases: Vec<Alias>,
+}
+
+impl Current {
+    /// A physical bin can appear after the selected Java. Command resolution
+    /// alone cannot show whether an upgrade would break that reference.
+    pub(crate) fn check_patch_path(&self, j: &Jdk) -> Result<(), String> {
+        let bin = j.home.join("bin");
+        if self.physical_bins.iter().any(|p| same_path(p, &bin)) {
+            return Err(format!(
+                "Machine PATH directly references {}. Review that entry and use {} after verifying its target, then preview again.",
+                bin.display(),
+                j.alias.join("bin").display()
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn inspect_alias(
@@ -244,6 +263,15 @@ pub fn inspect(
         machine_java_home: host.machine_java_home.clone(),
         user_java_home: host.user_java_home.clone(),
         process_java_home: host.process_java_home.clone(),
+        physical_bins: jdks
+            .iter()
+            .map(|j| j.home.join("bin"))
+            .filter(|bin| {
+                dirs.iter()
+                    .chain(&host.machine_path)
+                    .any(|p| same_path(p, bin))
+            })
+            .collect(),
         machine_java,
         oracle_registered_home: host.oracle_registered_home.clone(),
         java,
