@@ -3,13 +3,13 @@ use super::*;
 // Extracts from redirected WinGet 1.30.320 output. Exclude unrelated manifest
 // sections and shorten previous-version lists. Package and installer data are
 // public metadata. Both languages were probed with --output-locale.
-const EN_ID: &str = "Oracle.JDK.27";
-const EN_VERSIONS: &str = "Found Java(TM) SE Development Kit 27 [Oracle.JDK.27]
+pub(super) const EN_ID: &str = "Oracle.JDK.27";
+pub(super) const EN_VERSIONS: &str = "Found Java(TM) SE Development Kit 27 [Oracle.JDK.27]
 Version
 --------
 27.0.1.1
 27.0.1.0";
-const EN_DETAILS: &str = "Found Java(TM) SE Development Kit 27 [Oracle.JDK.27]
+pub(super) const EN_DETAILS: &str = "Found Java(TM) SE Development Kit 27 [Oracle.JDK.27]
 Version: 27.0.1.1
 Publisher: Oracle Corporation
 Installer:
@@ -18,17 +18,18 @@ Installer:
   Installer SHA256: e4bf80ce933b333cc7922c61359115dbd0318dab80cac54c195cac4c2e2f468b
   Release Date: 2026-10-27
   Offline Distribution Supported: true";
-const EN_LIST: &str = "Name                                    Id            Version  Available
+pub(super) const EN_LIST: &str =
+    "Name                                    Id            Version  Available
 ------------------------------------------------------------------------
 Java(TM) SE Development Kit 27 (64-bit) Oracle.JDK.27 27.0.0.0 27.0.1.1";
-const ZH_ID: &str = "EclipseAdoptium.Temurin.17.JDK";
-const ZH_VERSIONS: &str =
+pub(super) const ZH_ID: &str = "EclipseAdoptium.Temurin.17.JDK";
+pub(super) const ZH_VERSIONS: &str =
     "已找到 Eclipse Temurin JDK with Hotspot 17 [EclipseAdoptium.Temurin.17.JDK]
 版本
 -----------
 17.0.21.102
 17.0.21.9";
-const ZH_DETAILS:&str="已找到 Eclipse Temurin JDK with Hotspot 17 [EclipseAdoptium.Temurin.17.JDK]
+pub(super) const ZH_DETAILS:&str="已找到 Eclipse Temurin JDK with Hotspot 17 [EclipseAdoptium.Temurin.17.JDK]
 版本: 17.0.21.102
 发布者: Eclipse Adoptium
 安装：
@@ -37,10 +38,10 @@ const ZH_DETAILS:&str="已找到 Eclipse Temurin JDK with Hotspot 17 [EclipseAdo
   安装程序 SHA256： 28ef9ba7e252c9b16534694a070e0810fdcc7cdb26b72e7b1663c42f6453d45d
   发布日期: 2026-11-20
   支持脱机分发: true";
-const ZH_LIST:&str="名称                                               ID                             版本        可用
+pub(super) const ZH_LIST:&str="名称                                               ID                             版本        可用
 ---------------------------------------------------------------------------------------------------------
 Eclipse Temurin JDK with Hotspot 17.0.20.1+1 (x64) EclipseAdoptium.Temurin.17.JDK 17.0.20.101 17.0.21.102";
-const HELP: &str = "--id -e,--exact -s,--source --scope -v,--version --versions -a,--architecture --disable-interactivity --output-locale --proxy --no-proxy";
+pub(super) const HELP: &str = "--id -e,--exact -s,--source --scope -v,--version --versions -a,--architecture --disable-interactivity --output-locale --proxy --no-proxy";
 
 #[test]
 fn redirected_rows_match_one_exact_product_in_both_locales() {

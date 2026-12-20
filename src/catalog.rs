@@ -170,7 +170,7 @@ mod version_tests {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct Evidence {
     #[serde(flatten)]
     pub key: Key,

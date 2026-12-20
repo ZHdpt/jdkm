@@ -250,3 +250,67 @@ fn installer_junction_is_reused_but_never_owned() {
     restore(&changes, &mut r).unwrap();
     assert!(same_home(&old, &s.jdks[0].home));
 }
+
+#[test]
+fn installer_recovery_preserves_raw_path_order_and_type_and_absent_home() {
+    let mut reg = Fake::default();
+    let prior =
+        r#"%SystemRoot%;"C:\tools;extra";;C:\Program Files\Common Files\Oracle\Java\javapath"#;
+    reg.0.insert(
+        "Path".into(),
+        Value {
+            text: prior.into(),
+            expand: true,
+        },
+    );
+    let original = installer::capture(&reg).unwrap();
+    let original: OriginalEnvironment =
+        serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+    let home = r"%ProgramFiles%\Eclipse Adoptium\jdk-17.0.21.102-hotspot";
+    reg.0.insert(
+        "JAVA_HOME".into(),
+        Value {
+            text: home.into(),
+            expand: false,
+        },
+    );
+    reg.0.insert(
+        "Path".into(),
+        Value {
+            text: format!(r"{home}\bin;{prior}"),
+            expand: false,
+        },
+    );
+    installer::restore(&original, &mut reg).unwrap();
+    assert_eq!(reg.0["Path"].text, prior);
+    assert!(reg.0["Path"].expand);
+    assert!(!reg.0.contains_key("JAVA_HOME"));
+    installer::restore(&original, &mut reg).unwrap();
+}
+
+#[test]
+fn unrecognized_install_edits_block_restoration_of_both_settings() {
+    let mut reg = Fake::default();
+    let original = installer::capture(&reg).unwrap();
+    let home = r"%ProgramFiles%\Java\jdk-21";
+    reg.0.insert(
+        "JAVA_HOME".into(),
+        Value {
+            text: home.into(),
+            expand: false,
+        },
+    );
+    reg.0.insert(
+        "Path".into(),
+        Value {
+            text: format!(r"{home}\bin;C:\external"),
+            expand: false,
+        },
+    );
+    let foreign = reg.0.clone();
+    assert!(installer::restore(&original, &mut reg).is_err());
+    assert_eq!(reg.0, foreign);
+    reg.0.remove("Path");
+    reg.0.get_mut("JAVA_HOME").unwrap().text = r"C:\my custom JDK".into();
+    assert!(installer::restore(&original, &mut reg).is_err());
+}

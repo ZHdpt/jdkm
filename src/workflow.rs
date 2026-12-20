@@ -213,6 +213,16 @@ impl Context<'_> {
             return Err(blocked("Configuration changed during review".into()));
         }
         repair::recover(&self.store, &lock).map_err(failed)?;
+        if zhdpt_jdkm::packages::pending(&self.store).map_err(blocked)? {
+            if self.operation != "repair" {
+                return Err(blocked(
+                    "An interrupted package change requires repair --apply".into(),
+                ));
+            }
+            let active = Records::decode(&self.store.read().map_err(blocked)?).map_err(blocked)?;
+            zhdpt_jdkm::packages::recover(&self.store, &lock, &active.effective(&self.profile))
+                .map_err(failed)?;
+        }
         Ok(lock)
     }
 
@@ -395,6 +405,16 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
                     a["target"]["vendor"].as_str().unwrap_or("-"),
                     a["target"]["major"]
                 )?;
+            } else if let Some(version) = a["to"].as_str() {
+                writeln!(
+                    out,
+                    "{} {} {} -> {}  ({})",
+                    a["kind"].as_str().unwrap_or("-"),
+                    a["target"]["vendor"].as_str().unwrap_or("-"),
+                    a["target"]["major"],
+                    version,
+                    a["outcome"].as_str().unwrap_or("-")
+                )?;
             } else {
                 writeln!(out, "{}", a["reason"].as_str().unwrap_or("-"))?;
             }
@@ -420,11 +440,79 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
             if r["mode"] == "preview" {
                 "No changes made."
             } else {
-                "Ownership and state verified."
+                if code == 0 {
+                    "Operation complete."
+                } else {
+                    "Review the blockers before retrying."
+                }
             }
         )
     };
     super::output(show(), code)
+}
+
+/// Run first-use review before taking the package lock. The track captured
+/// here predates any inline adoption, so a first request cannot jump majors.
+pub fn packages(cli: &Cli, profile: Config, name: &'static str, intent: Intent) -> ResultCode {
+    if cli.offline {
+        return Err(invalid(
+            "Package changes require current vendor and WinGet evidence".into(),
+        ));
+    }
+    intent.validate(&profile).map_err(invalid)?;
+    let mut c = profile.clone();
+    if let Some(url) = &cli.proxy {
+        c.network = Network {
+            mode: "proxy".into(),
+            url: Some(url.clone()),
+        };
+    }
+    if cli.no_proxy {
+        c.network = Network {
+            mode: "direct".into(),
+            url: None,
+        };
+    }
+    c.network.validate().map_err(invalid)?;
+    let store = ownership::live_store().map_err(blocked)?;
+    let view = store.read().map_err(blocked)?;
+    let records = Records::decode(&view).map_err(blocked)?;
+    let first = view.machine.is_none() || view.user.is_none();
+    let ctx = Context {
+        cli,
+        profile,
+        store,
+        operation: name,
+    };
+    after_setup(
+        first,
+        interactive(cli),
+        || {
+            ctx.commit_selection(&view, &records, &all(), true)?;
+            Ok(())
+        },
+        || {
+            let lock = ctx.lock(&host::capture().map_err(blocked)?)?;
+            let r = zhdpt_jdkm::packages::apply(
+                &ctx.store,
+                &lock,
+                &c,
+                &intent,
+                records.machine.track.as_ref(),
+            )
+            .map_err(blocked)?;
+            let mut result = super::header(name, r.exit_code);
+            result["mode"] = "apply".into();
+            result["network"] = c.network.mode.into();
+            if let (Some(fields), Value::Object(report)) = (
+                result.as_object_mut(),
+                serde_json::to_value(r).map_err(|e| failed(e.to_string()))?,
+            ) {
+                fields.extend(report);
+            }
+            write_report(cli, result)
+        },
+    )
 }
 
 /// Explicit zero-ownership provisioning. This can never erase prior state.

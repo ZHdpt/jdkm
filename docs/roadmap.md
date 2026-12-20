@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3 implemented with local tests · M4–M6 pending**
+**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3–M4 implemented with local tests · M5–M6 pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -81,12 +81,14 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 ## M4 · Deliver same-major updates
 
-- [ ] Execute one exact approved install or upgrade at a time. Validate scope, package ID, architecture, version and observed physical home. Record any change in product code.
+- [x] Execute one exact approved install or upgrade at a time. Validate scope, package ID, architecture, version and observed physical home. Record any change in product code.
 - [ ] Test both vendors in disposable VM snapshots. Inspect each installer's environment and directory changes. Include a Temurin build with a changed folder and an Oracle build with an installer-owned junction. In `vendor-major` mode, verify both vendors for one major can be patched independently with separate aliases and Maven entries. Assert that the provider never passes `--location` and resolves the actual installation under the correct vendor parent.
 - [ ] Exercise blocked proxies, unavailable versions, source failures, installer cancellation, an ordinary WinGet pin, running Java processes, a foreign link, duplicate products, Windows restart requests and interrupted post-install integration.
 - [ ] Publish a candidate binary with a compatibility table, installation instructions, redacted example output and a recovery guide. Keep retirement disabled in this candidate.
 
 **Demonstration.** Upgrade a lower major last. A fresh shell still selects the configured default. IDE-style stable paths and Maven toolchain selection resolve correctly. An injected failure leaves a precise recovery report. Running `update` again against the same successful fixture changes nothing.
+
+**Local evidence.** [M4 operator guide and verification](m4.md) covers the supervised development build. Both vendor qualification runs are pending.
 
 **First operational checkpoint.** This is the earliest candidate recommended for a supervised patch run outside the test VM, after reviewing its preview and the qualification evidence for the exact environment.
 

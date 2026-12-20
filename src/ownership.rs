@@ -79,6 +79,27 @@ pub fn live_store() -> Checked<Store> {
 }
 
 impl Records {
+    /// Called only with an installation verified against a specific operation.
+    pub(crate) fn record_installation(&mut self, j: &Jdk, prior: Option<&str>) -> Checked<()> {
+        let observed = Product::identify(j).ok_or("Cannot identify the installed product")?;
+        if self.machine.packages.iter().any(|p| {
+            p.key != observed.key && (p.code == observed.code || same_path(&p.home, &observed.home))
+        }) {
+            return Err("Product conflicts with a different managed installation".into());
+        }
+        match (
+            self.machine
+                .packages
+                .iter_mut()
+                .find(|p| p.key == observed.key),
+            prior,
+        ) {
+            (Some(p), Some(code)) if p.code == code => *p = observed,
+            (None, None) => self.machine.packages.push(observed),
+            _ => return Err("The prior product code no longer matches ownership".into()),
+        }
+        Ok(())
+    }
     pub fn decode(view: &View) -> Checked<Self> {
         let machine: Machine = match view.machine.as_ref() {
             Some(m) => {

@@ -1,16 +1,20 @@
 //! Local inventory, explicit ownership and repair, plus read-only package previews.
 use serde::Serialize;
+#[cfg(test)]
+extern crate self as zhdpt_jdkm;
 
 pub mod catalog;
 pub mod config;
 mod discovery;
 pub mod environment;
 pub mod host;
+pub mod in_use;
 pub mod integrations;
 pub mod inventory;
 pub mod lifecycle;
 pub mod maven;
 pub mod ownership;
+pub mod packages;
 pub mod paths;
 pub mod plan;
 pub mod platform;

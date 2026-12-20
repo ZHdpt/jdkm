@@ -118,6 +118,13 @@ impl User {
 }
 
 impl Store {
+    /// Until references can be released per user, refuse a path-invalidating
+    /// operation if another enrolled account might depend on the old home.
+    pub fn has_other_users(&self) -> Result<bool, String> {
+        Ok(self
+            .manifest()?
+            .is_some_and(|m| m.users.keys().any(|u| u != &self.sid)))
+    }
     fn validate(&self) -> Result<(), String> {
         if self.sid.is_empty() || same_path(&self.machine, &self.user) {
             return Err("Missing user identity or overlapping state scopes".into());
@@ -365,7 +372,7 @@ fn io_error(e: io::Error) -> String {
     format!("State storage: {e}")
 }
 
-fn load<T: DeserializeOwned + Serialize>(path: &Path) -> Result<Option<T>, String> {
+pub(crate) fn load<T: DeserializeOwned + Serialize>(path: &Path) -> Result<Option<T>, String> {
     check_path(path)?;
     let file = match File::open(path) {
         Ok(f) => f,
@@ -387,7 +394,7 @@ fn load<T: DeserializeOwned + Serialize>(path: &Path) -> Result<Option<T>, Strin
     Ok(Some(data.record))
 }
 
-fn save(path: &Path, value: &impl Serialize) -> Result<(), String> {
+pub(crate) fn save(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let data = bytes(&Envelope {
         schema: 1,
         checksum: fingerprint(&bytes(value)?)?,

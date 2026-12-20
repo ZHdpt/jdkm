@@ -1,0 +1,657 @@
+//! One exact product change under a caller-held machine lock. The journal
+//! records intent before launch. Recovery observes the product, never reruns it.
+use crate::{
+    Snapshot,
+    catalog::{Catalog, Evidence, Key},
+    config::Config,
+    discovery::java_version,
+    host::{self, Host},
+    in_use,
+    integrations::{self, OriginalEnvironment},
+    inventory::Jdk,
+    ownership::{Records, key},
+    paths::{same_home, same_path},
+    plan::{Intent, Plan, Planner},
+    platform,
+    repair::{self, Job, Support},
+    store::{self, Store, Writer},
+    winget::{Outcome, PackageOperation, Winget},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub type Checked<T> = Result<T, String>;
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum Stage {
+    Launching,
+    Installed,
+    Restart,
+    Rejected,
+    Integrating,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    sid: String,
+    base: Option<String>,
+    stage: Stage,
+    started_at: u64,
+    offer: Evidence,
+    prior: Option<String>,
+    environment: OriginalEnvironment,
+    observed_code: Option<String>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Report {
+    #[serde(flatten)]
+    pub plan: Plan,
+    pub products: Vec<Change>,
+    pub exit_code: u8,
+}
+#[derive(Serialize)]
+pub struct Change {
+    pub key: Key,
+    pub previous_code: Option<String>,
+    pub product_code: String,
+    pub home: PathBuf,
+}
+
+fn journal(store: &Store) -> PathBuf {
+    store.machine.join("private/package.json")
+}
+fn clear(store: &Store) -> Checked<()> {
+    fs::remove_file(journal(store)).map_err(|e| e.to_string())
+}
+
+fn incomplete(s: &Snapshot) -> bool {
+    s.diagnostics.iter().any(|d| {
+        matches!(
+            d.code.as_str(),
+            "registry.unavailable"
+                | "registry.partial"
+                | "inventory.unmatched_product"
+                | "ownership.package_conflict"
+        )
+    })
+}
+
+fn target<'a>(s: &'a Snapshot, k: &Key) -> Checked<Option<&'a Jdk>> {
+    let mut rows = s.jdks.iter().filter(|j| key(j) == *k);
+    let item = rows.next();
+    if rows.next().is_some()
+        || item.is_some_and(|j| j.status != "candidate" || j.registration.is_none())
+    {
+        return Err(format!(
+            "Ambiguous or unregistered {} {}",
+            k.vendor, k.major
+        ));
+    }
+    Ok(item)
+}
+
+pub(crate) fn references(
+    c: &Config,
+    s: &Snapshot,
+    records: &Records,
+    j: &Jdk,
+    removing: bool,
+) -> Checked<()> {
+    if incomplete(s) || !j.managed || j.status != "candidate" {
+        return Err("A unique managed product is required".into());
+    }
+    if !j.alias_valid {
+        return Err("Repair the major alias before a package change".into());
+    }
+    let owned = |p: &std::path::Path| records.machine.links.iter().any(|l| same_path(&l.path, p));
+    if j.vendor == "temurin" && !owned(&j.alias) {
+        return Err(format!(
+            "Adopt the unowned alias before changing its home: {}",
+            j.alias.display()
+        ));
+    }
+    for a in &s.current.aliases {
+        if a.home.as_ref() == Some(&j.home) && (!owned(&a.path) || removing) {
+            return Err(format!(
+                "Alias still references the product: {}",
+                a.path.display()
+            ));
+        }
+    }
+    if s.diagnostics.iter().any(|d| {
+        matches!(
+            d.code.as_str(),
+            "maven.read"
+                | "maven.invalid_xml"
+                | "maven.nonlocal"
+                | "maven.scope_unavailable"
+                | "maven.ambiguous_home"
+                | "maven.ownership_conflict"
+        )
+    }) {
+        return Err("Maven references cannot be verified".into());
+    }
+    for t in &s.maven.entries {
+        if (same_path(&t.home, &j.home)
+            || (!same_path(&t.home, &j.alias) && same_home(&t.home, &j.home)))
+            || (same_path(&t.home, &j.alias)
+                && (t.status != "managed" || !c.maven.enabled || !c.maven.auto_sync))
+        {
+            return Err(format!(
+                "Resolve the Maven reference before this operation: {}",
+                t.home.display()
+            ));
+        }
+    }
+    for path in [&s.current.machine_java_home, &s.current.user_java_home]
+        .into_iter()
+        .flatten()
+    {
+        if same_path(path, &j.home) || (removing && same_home(path, &j.home)) {
+            return Err("JAVA_HOME still references this physical installation".into());
+        }
+    }
+    Ok(())
+}
+
+fn precondition(
+    c: &Config,
+    records: &Records,
+    s: &Snapshot,
+    e: &Evidence,
+    other_users: bool,
+) -> Checked<Option<String>> {
+    if incomplete(s) {
+        return Err("Incomplete product evidence. Refresh the inventory.".into());
+    }
+    let current = target(s, &e.key)?;
+    match (&e.installed, current) {
+        (None, None) => {
+            if c.distribution.uniqueness == crate::config::Uniqueness::Major
+                && s.jdks.iter().any(|j| j.major == e.key.major)
+            {
+                return Err("Another distribution already occupies this major".into());
+            }
+            Ok(None)
+        }
+        (Some(_), Some(j)) => {
+            if !c.policy.patch
+                || c.retention.pinned_majors.contains(&j.major)
+                || e.pinned != Some(false)
+                || !e.patch_for(j)?
+            {
+                return Err("Pin, version or policy prevents an upgrade".into());
+            }
+            if other_users {
+                return Err(
+                    "Other enrolled users may depend on this home. Verify their references first."
+                        .into(),
+                );
+            }
+            references(c, s, records, j, false)?;
+            Ok(Some(j.registration.as_ref().unwrap().product_code.clone()))
+        }
+        _ => Err("Installed product changed after planning".into()),
+    }
+}
+
+/// A registration can change both home and product code. Only an exact,
+/// independently inspected build can take the place of the old record.
+fn reconcile(
+    c: &Config,
+    old: &Records,
+    h: &Host,
+    e: &Evidence,
+    prior: Option<&str>,
+) -> Checked<(Records, Change)> {
+    let s = crate::inspect(c, h);
+    if incomplete(&s) {
+        return Err("Product discovery is incomplete after installation".into());
+    }
+    let j = target(&s, &e.key)?.ok_or("Installer did not produce the expected JDK")?;
+    let reg = j
+        .registration
+        .as_ref()
+        .ok_or("Missing installed product code")?;
+    let runtime = java_version(j.runtime_version.as_deref().unwrap_or(&j.version))?;
+    let expected = java_version(&e.runtime)?;
+    if reg.version != e.available
+        || !runtime.agrees_with(expected)
+        || (expected.build.is_some() && runtime.build != expected.build)
+        || j.architecture != "x64"
+    {
+        return Err("Installed MSI or runtime does not match the approved offer".into());
+    }
+    let change = Change {
+        key: e.key.clone(),
+        previous_code: prior.map(str::to_owned),
+        product_code: reg.product_code.clone(),
+        home: j.home.clone(),
+    };
+    let mut next = old.clone();
+    next.record_installation(j, prior)?;
+    if c.policy.feature_major == Some(j.major)
+        && next.machine.track.is_none()
+        && c.distribution
+            .overrides
+            .get(&j.major.to_string())
+            .or(c.policy.feature_vendor.as_ref())
+            .is_none_or(|v| v == &j.vendor)
+    {
+        next.machine.track = Some(key(j));
+    }
+    if incomplete(&next.observe(c, h)) {
+        return Err("An unrelated installation changed during setup".into());
+    }
+    Ok((next, change))
+}
+
+fn post_install(
+    store: &Store,
+    writer: &Writer<'_>,
+    c: &Config,
+    op: &mut Pending,
+    support: &Support,
+) -> Checked<Change> {
+    let view = store.read()?;
+    let old = Records::decode(&view)?;
+    let h = host::capture()?;
+    if view.revision != op.base {
+        let s = old.observe(c, &h);
+        if matches!(op.stage, Stage::Integrating)
+            && let Some(j) = target(&s, &op.offer.key)?
+            && j.managed
+            && let Some(reg) = &j.registration
+            && Some(&reg.product_code) == op.observed_code.as_ref()
+            && reg.version == op.offer.available
+        {
+            let result = Change {
+                key: key(j),
+                previous_code: op.prior.clone(),
+                product_code: reg.product_code.clone(),
+                home: j.home.clone(),
+            };
+            clear(store)?;
+            return Ok(result);
+        }
+        return Err("Ownership revision changed while a package operation was pending".into());
+    }
+    if !matches!(op.stage, Stage::Integrating) {
+        integrations::restore_environment(&op.environment)?;
+    }
+    let (next, result) = reconcile(c, &old, &h, &op.offer, op.prior.as_deref())?;
+    platform::managed_home(&result.home)?;
+    if op
+        .observed_code
+        .as_ref()
+        .is_some_and(|code| code != &result.product_code)
+    {
+        return Err("Newly installed product changed during recovery".into());
+    }
+    op.observed_code = Some(result.product_code.clone());
+    op.stage = Stage::Integrating;
+    store::save(&journal(store), op)?;
+    let scan = || -> Checked<Snapshot> { Ok(next.observe(c, &host::capture()?)) };
+    let fresh = scan()?;
+    let (path, home) = integrations::environment()?;
+    let proposal = repair::propose(
+        c,
+        &fresh,
+        &next,
+        &Job::Repair,
+        support,
+        (&path, home.as_deref()),
+    )?;
+    repair::execute(store, writer, &view, c, &proposal, support, scan)?;
+    let verified = Records::decode(&store.read()?)?.observe(c, &host::capture()?);
+    if !target(&verified, &op.offer.key)?.is_some_and(|j| j.managed && j.alias_valid) {
+        return Err("Post-install alias verification failed. Inspect ownership and repair.".into());
+    }
+    clear(store)?;
+    Ok(result)
+}
+
+pub fn pending(store: &Store) -> Checked<bool> {
+    journal(store).try_exists().map_err(|e| e.to_string())
+}
+
+/// After interruption, settle a verified product or retain an explicit hold.
+/// Never adopt a package merely because a process might have run.
+pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
+    let Some(mut op): Option<Pending> = store::load(&journal(store))? else {
+        return Ok(());
+    };
+    if op.sid != store.sid {
+        return Err("Package recovery requires the initiating account".into());
+    }
+    let h = host::capture()?;
+    let scan = crate::inspect(c, &h);
+    if incomplete(&scan) {
+        return Err("Recovery requires a complete local inventory".into());
+    }
+    if matches!(op.stage, Stage::Restart) && !restarted_since(op.started_at) {
+        return Err("Restart Windows before completing this pending operation".into());
+    }
+    match op.stage {
+        Stage::Launching=>return Err("No final WinGet outcome recorded. Inspect installer activity and products before manual reconciliation. No action replayed.".into()),
+        Stage::Rejected=>{
+            let j=target(&scan,&op.offer.key)?;
+            if op.prior.as_deref()!=j.and_then(|j|j.registration.as_ref().map(|p|p.product_code.as_str())) ||
+                op.offer.installed.as_deref()!=j.and_then(|j|j.registration.as_ref().map(|p|p.version.as_str())){
+                return Err("Failed installer changed product identity. Manual reconciliation required.".into());
+            }
+            integrations::restore_environment(&op.environment)?;
+            return clear(store);
+        }
+        _=>{}
+    }
+    post_install(store, writer, c, &mut op, &Support::default()).map(|_| ())
+}
+
+fn apply_one(
+    store: &Store,
+    writer: &Writer<'_>,
+    c: &Config,
+    winget: &Winget,
+    e: &Evidence,
+    support: &Support,
+) -> Result<Change, (u8, String)> {
+    let hold = |reason: String| (3, reason);
+    let failed = |reason: String| (4, reason);
+    let view = store.read().map_err(hold)?;
+    let records = Records::decode(&view).map_err(hold)?;
+    let h = host::capture().map_err(hold)?;
+    let s = records.observe(c, &h);
+    let prior =
+        precondition(c, &records, &s, e, store.has_other_users().map_err(hold)?).map_err(hold)?;
+    if let Some(j) = target(&s, &e.key).map_err(hold)? {
+        platform::managed_home(&j.home).map_err(hold)?;
+        if h.machine_path
+            .iter()
+            .any(|p| same_path(p, &j.home.join("bin")))
+        {
+            return Err(hold(
+                "Machine PATH directly references the affected physical home".into(),
+            ));
+        }
+        in_use::ensure_idle(&j.home).map_err(hold)?;
+    }
+    if prior.is_none() {
+        let root = crate::inventory::roots(&h.program_files)
+            .into_iter()
+            .find(|(v, _)| *v == e.key.vendor)
+            .ok_or_else(|| hold("Unknown vendor root".into()))?
+            .1;
+        let alias = root.join(&c.links.vendor_directory).join(
+            c.links
+                .major_pattern
+                .replace("{major}", &e.key.major.to_string()),
+        );
+        if !matches!(alias.symlink_metadata(),Err(err) if err.kind()==std::io::ErrorKind::NotFound)
+        {
+            return Err(hold(format!(
+                "A pre-existing or inaccessible alias blocks installation: {}",
+                alias.display()
+            )));
+        }
+    }
+    let mut op = Pending {
+        started_at: now(),
+        sid: store.sid.clone(),
+        base: view.revision,
+        stage: Stage::Launching,
+        offer: e.clone(),
+        prior,
+        environment: integrations::capture_environment().map_err(hold)?,
+        observed_code: None,
+    };
+    let action = if op.prior.is_some() {
+        PackageOperation::Upgrade(e.clone())
+    } else {
+        PackageOperation::Install(e.clone())
+    };
+    store::save(&journal(store), &op).map_err(failed)?;
+    let outcome = match winget.change(&action) {
+        Ok(outcome) => outcome,
+        Err(reason) => {
+            clear(store).map_err(failed)?;
+            return Err(hold(reason));
+        }
+    };
+    op.stage = match &outcome {
+        Outcome::Success => Stage::Installed,
+        Outcome::Restart => Stage::Restart,
+        Outcome::Failed(reason) if reason.contains("timed out") => Stage::Launching,
+        Outcome::Failed(_) => Stage::Rejected,
+    };
+    store::save(&journal(store), &op).map_err(failed)?;
+    match outcome {
+        Outcome::Restart => Err((
+            5,
+            "Restart required. Stop until restart, then run repair --apply.".into(),
+        )),
+        Outcome::Failed(reason) => {
+            let state = match recover(store, writer, c) {
+                Ok(()) => "Original product still present or installation absent.".into(),
+                Err(other) => other,
+            };
+            Err(failed(format!("{reason}. {state}")))
+        }
+        Outcome::Success => post_install(store, writer, c, &mut op, support).map_err(|err| {
+            failed(format!(
+                "{err}. Inspect the pending operation and run repair --apply."
+            ))
+        }),
+    }
+}
+
+pub fn apply(
+    store: &Store,
+    writer: &Writer<'_>,
+    profile: &Config,
+    intent: &Intent,
+    enrolled: Option<&Key>,
+) -> Checked<Report> {
+    if pending(store)? {
+        return Err("A package operation requires repair --apply before further work".into());
+    }
+    if !matches!(intent, Intent::Install { .. } | Intent::Update) {
+        return Err("Unsupported package action".into());
+    }
+    let records = Records::decode(&store.read()?)?;
+    let c = records.effective(profile);
+    intent.validate(&c)?;
+    let s = records.observe(&c, &host::capture()?);
+    let (keys, discover) = intent.queries(&c, &s, enrolled);
+    let at = now();
+    let catalog = Catalog::query(&c, &s.jdks, keys, &discover, at);
+    let plan = Planner {
+        config: &c,
+        snapshot: &s,
+        catalog: &catalog,
+        now: now(),
+        enrolled,
+    }
+    .preview(intent);
+    let mut result = Report {
+        plan,
+        ..Report::default()
+    };
+    if !result.plan.blockers.is_empty() {
+        for a in &mut result.plan.actions {
+            a.outcome = "not run";
+        }
+        result.plan.projected_default = None;
+        result.exit_code = 3;
+        return Ok(result);
+    }
+    if result.plan.actions.is_empty() {
+        return Ok(result);
+    }
+    let mut support = Support::default();
+    for (k, e) in &catalog.entries {
+        if e.fresh(now()) {
+            support.lines.insert(k.clone(), e.lts);
+        }
+    }
+    let winget = Winget::probe(&c.network)?;
+    for action in &mut result.plan.actions {
+        action.outcome = "not run";
+    }
+    for action in &mut result.plan.actions {
+        let e = catalog.get(&action.target, now())?;
+        match apply_one(store, writer, &c, &winget, e, &support) {
+            Ok(change) => {
+                action.outcome = "verified";
+                result.products.push(change);
+            }
+            Err((code, reason)) => {
+                result.plan.projected_default = None;
+                result.plan.blockers.push(format!("{}: {reason}", e.id));
+                action.outcome = if code == 3 { "deferred" } else { "unverified" };
+                result.exit_code = if code == 3 && !result.products.is_empty() {
+                    4
+                } else {
+                    code
+                };
+                break;
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn restarted_since(when: u64) -> bool {
+    #[cfg(windows)]
+    {
+        // SAFETY: the uptime query has no pointer arguments.
+        let uptime =
+            unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+        now().saturating_sub(uptime) > when
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = when;
+        false
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod fixtures;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{lifecycle::Line, winget::Offer};
+    use fixtures::{StandIns, six_jdks};
+    fn candidate() -> Evidence {
+        Evidence::confirm(Key::new(17,"temurin"),
+            Line{lts:true,latest:"17.0.21.1+2".into(),license:None,source:"fixture".into(),review_by:None},
+            Offer{version:"17.0.21.102".into(),installer_type:"wix".into(),pinned:Some(false),
+            url:"https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1+2/OpenJDK17U-jdk_x64_windows_hotspot_17.0.21.1_2.msi".into(),sha256:"0".repeat(64)},
+            Some("17.0.20.101"),1).unwrap()
+    }
+    fn adopted(c: &Config, h: &Host, links: bool, maven: bool) -> Records {
+        let r = Records::decode(&Default::default()).unwrap();
+        let s = r.observe(c, h);
+        let p = r.adoption(
+            c,
+            &s,
+            &Intent::Adopt {
+                major: Some(17),
+                vendor: None,
+                links,
+                maven,
+            },
+        );
+        r.selection(c, &s, &p.actions).unwrap()
+    }
+    #[test]
+    fn unowned_references_pins_and_other_profiles_cannot_be_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tools = StandIns::default();
+        let host = six_jdks(root.path(), &mut tools);
+        let mut c = Config::default();
+        c.links.root = root.path().join("global");
+        for (links, xml) in [(false, false), (true, false), (false, true), (true, true)] {
+            let r = adopted(&c, &host, links, xml);
+            let s = r.observe(&c, &host);
+            let mut e = candidate();
+            assert_eq!(precondition(&c, &r, &s, &e, false).is_ok(), links && xml);
+            assert!(precondition(&c, &r, &s, &e, true).is_err());
+            e.pinned = None;
+            assert!(precondition(&c, &r, &s, &e, false).is_err());
+        }
+    }
+    #[test]
+    fn upgrade_rebinds_only_the_verified_new_product_and_home() {
+        let root = tempfile::tempdir().unwrap();
+        let mut tools = StandIns::default();
+        let mut c = Config::default();
+        c.links.root = root.path().join("global");
+        let h = six_jdks(root.path(), &mut tools);
+        let records = adopted(&c, &h, true, true);
+        let before = records.observe(&c, &h);
+        let e = candidate();
+        let previous = precondition(&c, &records, &before, &e, false)
+            .unwrap()
+            .unwrap();
+        // A nominally successful installer with the original build cannot commit.
+        assert!(reconcile(&c, &records, &h, &e, Some(&previous)).is_err());
+        let mut next = six_jdks(&root.path().join("after"), &mut tools);
+        let reg = next
+            .registrations
+            .iter_mut()
+            .find(|r| r.version.starts_with("17."))
+            .unwrap();
+        let dir = reg
+            .location
+            .parent()
+            .unwrap()
+            .join("jdk-17.0.21.102-hotspot");
+        tools.create(&dir.join("bin"));
+        fs::write(dir.join("release"),"IMPLEMENTOR=Eclipse Adoptium\nOS_ARCH=x86_64\nJAVA_VERSION=17.0.21.1\nJAVA_RUNTIME_VERSION=17.0.21.1+2\n").unwrap();
+        fs::remove_file(reg.location.join("release")).unwrap();
+        reg.location = dir.clone();
+        reg.display_name = "Eclipse Temurin JDK with Hotspot 17.0.21.1+2 (x64)".into();
+        reg.product_code = "{00000000-0000-0000-0001-000000000017}".into();
+        reg.version = e.available.clone();
+        let expected = reg.product_code.clone();
+        let (rebound, change) = reconcile(&c, &records, &next, &e, Some(&previous)).unwrap();
+        assert_eq!(change.home, dir);
+        assert_eq!(change.product_code, expected);
+        assert_eq!(change.previous_code, Some(previous));
+        assert!(
+            rebound
+                .observe(&c, &next)
+                .jdks
+                .iter()
+                .any(|j| j.major == 17 && j.managed)
+        );
+        assert!(reconcile(&c, &records, &next, &e, Some("wrong prior")).is_err());
+        assert!(reconcile(&c, &records, &next, &e, None).is_err());
+        let clean = Records::decode(&Default::default()).unwrap();
+        let (new, _) = reconcile(&c, &clean, &next, &e, None).unwrap();
+        assert_eq!(
+            new.observe(&c, &next)
+                .jdks
+                .iter()
+                .filter(|j| j.managed)
+                .count(),
+            1
+        );
+    }
+}

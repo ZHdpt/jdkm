@@ -130,3 +130,30 @@ pub(super) fn run(exe: &Path, args: &[&str]) -> Result<String, String> {
         }
     }
 }
+
+/// Package work can outlast the query deadline. Never inherit stdin or relay
+/// installer text (it can contain sensitive command-line or network data).
+pub(super) fn change(exe: &Path, args: &[&str]) -> Result<u32, String> {
+    if executable()? != exe {
+        return Err("App Installer changed during review. Refresh the plan.".into());
+    }
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Cannot launch registered WinGet")?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return status.code().map(|code|code as u32).ok_or_else(|| "Unknown installer outcome. Reconcile the product before retrying.".into());
+            }
+            Ok(None) if start.elapsed()<Duration::from_secs(30*60)=>thread::sleep(Duration::from_millis(200)),
+            // Killing the CLI cannot reliably stop an MSI transaction and
+            // could leave an installer running. Hold all subsequent work.
+            _=>return Err("WinGet timed out or stopped reporting. Installation may still be running. Reconcile before retrying.".into()),
+        }
+    }
+}

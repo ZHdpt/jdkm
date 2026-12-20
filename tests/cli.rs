@@ -62,7 +62,7 @@ fn invalid_inputs_exit_two_before_inspection() {
         &["doctor", "--apply", "--json"],
         &["maintain", "--apply", "--json"],
         &["setup", "--json"],
-        &["install", "21", "--apply", "--json"],
+        &["install", "21", "--apply", "--offline", "--json"],
         &["adopt", "--all", "--apply", "--dry-run", "--json"],
         &["default", "--highest", "--manual", "--json"],
         &["default", "--manual", "--vendor", "temurin", "--json"],

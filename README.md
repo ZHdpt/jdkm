@@ -1,8 +1,8 @@
 # zhdpt jdkm
 
-**0.3.0 development build · 20 December 2026 · M3 local setup and repair**
+**0.4.0 development build · 20 December 2026 · M4 supervised package changes**
 
-`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Package installation, upgrades and removal remain disabled.
+`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Explicit installs and same-major upgrades are available for disposable testing. Removal stays disabled.
 
 ## Start with read-only commands
 
@@ -31,6 +31,7 @@ The last command previews adoption. **Bare `jdkm` can now start an interactive s
 
 | Document | What it covers |
 | --- | --- |
+| [Supervised package changes](docs/m4.md) | Install, patch and recover a verified package |
 | [Local setup and repair](docs/m3.md) | Interactive ownership, default selection, Maven sync, recovery and test limitations |
 | [Catalog and previews](docs/m2.md) | Available commands, proxy settings, interpretation of results and local verification |
 | [Detailed design](docs/design.md) | CLI behavior, configuration, release selection, ownership, Windows integration and recovery |

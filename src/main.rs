@@ -16,7 +16,7 @@ mod workflow;
 #[command(
     name = "jdkm",
     version,
-    about = "zhdpt jdkm — Windows JDK inventory, adoption and repair. Package previews are read-only."
+    about = "zhdpt jdkm — Windows JDK management. Previews are read-only."
 )]
 struct Cli {
     /// Emit a versioned JSON result.
@@ -34,7 +34,7 @@ struct Cli {
     /// Explicitly request a preview without setup or writes.
     #[arg(long, global = true)]
     dry_run: bool,
-    /// Apply local adoption, default, repair or Maven sync. Package actions remain disabled.
+    /// Recheck and apply only the requested operation.
     #[arg(long, global = true, conflicts_with = "dry_run")]
     apply: bool,
     /// Read a local TOML profile instead of the machine configuration.
@@ -345,6 +345,11 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
     }
     let command = cli.command.take().unwrap_or(Command::List);
     match command {
+        Command::Preview(req @ (preview::Request::Install { .. } | preview::Request::Update))
+            if cli.apply =>
+        {
+            return workflow::packages(&cli, config, req.name(), req.intent());
+        }
         Command::Setup { empty: true } => return workflow::empty(&cli, config),
         Command::Default(args) => {
             let job = args.resolve(&config).map_err(|m| (2, m))?;
@@ -362,10 +367,7 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
         _ => {}
     }
     if cli.apply {
-        return Err((
-            2,
-            "--apply is available only for adopt, default, repair and maven sync".into(),
-        ));
+        return Err((2, "--apply is unavailable for this operation".into()));
     }
     if let Command::Preview(req) = command {
         return preview::run(

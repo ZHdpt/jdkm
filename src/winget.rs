@@ -1,12 +1,15 @@
-//! Read-only, exact WinGet queries. Text parsing is contained in this adapter.
+//! Exact WinGet queries and single-product changes. All text interpretation
+//! and process invocations stay in this adapter.
 use crate::{
     catalog::{Key, matches_package, package_version},
     config::Network,
     discovery::java_version,
 };
 use serde::Serialize;
+mod execute;
 #[cfg(windows)]
 mod process;
+pub use execute::{Outcome, PackageOperation};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Offer {
@@ -19,9 +22,16 @@ pub struct Offer {
 }
 
 type Runner = Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>;
+type Mutator = Box<dyn Fn(&[&str]) -> Result<u32, String> + Send + Sync>;
+
+fn supports(help: &str, flag: &str) -> bool {
+    help.split(|c: char| c.is_whitespace() || c == ',')
+        .any(|s| s == flag)
+}
 
 pub struct Winget {
     run: Runner,
+    mutate: Mutator,
     network: Network,
     output_locale: bool,
     pins_supported: bool,
@@ -33,7 +43,11 @@ impl Winget {
         #[cfg(windows)]
         {
             let exe = process::executable()?;
-            Self::check(network, Box::new(move |args| process::run(&exe, args)))
+            let reader = exe.clone();
+            let mut client =
+                Self::check(network, Box::new(move |args| process::run(&reader, args)))?;
+            client.mutate = Box::new(move |args| process::change(&exe, args));
+            Ok(client)
         }
         #[cfg(not(windows))]
         Err("Live WinGet lookup requires Windows".into())
@@ -82,10 +96,7 @@ impl Winget {
                 }
                 Err(e) => return Err(e),
             };
-            let has = |flag: &str| {
-                help.split(|c: char| c.is_whitespace() || c == ',')
-                    .any(|s| s == flag)
-            };
+            let has = |flag: &str| supports(&help, flag);
             let extra: &[&str] = match cmd[0] {
                 "show" => &["--versions", "--version", "--architecture", "--scope"],
                 "list" => &["--scope"],
@@ -107,6 +118,7 @@ impl Winget {
         }
         Ok(Self {
             run,
+            mutate: Box::new(|_| Err("No authorized WinGet mutation runner".into())),
             network: network.clone(),
             output_locale,
             pins_supported,
@@ -127,6 +139,11 @@ impl Winget {
         if self.output_locale {
             args.extend(["--output-locale", "en-US"])
         }
+        self.route(&mut args)?;
+        (self.run)(&args)
+    }
+
+    fn route<'a>(&'a self, args: &mut Vec<&'a str>) -> Result<(), String> {
         match self.network.mode.as_str() {
             "proxy" => args.extend([
                 "--proxy",
@@ -136,7 +153,7 @@ impl Winget {
             "system" => {}
             _ => return Err("Unsupported network mode".into()),
         }
-        (self.run)(&args)
+        Ok(())
     }
 
     pub fn lookup(&self, id: &str, major: u32, installed: Option<&str>) -> Result<Offer, String> {
@@ -176,11 +193,14 @@ impl Winget {
 }
 
 // HRESULT values from the WinGet project's AppInstallerErrors.h.
-#[cfg(any(windows, test))]
 fn failure(code: u32) -> String {
     let reason = match code {
         0x8A150002 => "rejected query options. Check client capabilities and proxy policy",
-        0x8A150005 | 1223 => "cancelled",
+        0x8A150005 | 0x8A150077 | 0x8A15010C | 1223 | 1602 => "cancelled",
+        0x8A150006 | 1603 => "installer failed",
+        0x8A150008 => "download failed",
+        0x8A150011 | 0x8A15002D | 0x8A15002E => "installer integrity check failed",
+        0x8A150030 => "uninstaller failed",
         0x8A15000B | 0x8A15000F | 0x8A150012 | 0x8A150015 => "source unavailable",
         0x8A150010 => "no applicable installer",
         0x8A150014 => "no exact match",
@@ -188,9 +208,9 @@ fn failure(code: u32) -> String {
         0x8A15002B => "no applicable update",
         0x8A15003A => "blocked by policy. Check ProxyCommandLineOptions for network overrides",
         0x8A150041 | 0x8A150046 => "package or source agreements required",
-        0x8A150109 | 0x8A15010A | 3010 => "restart required",
+        0x8A150109..=0x8A15010B | 3010 | 1641 => "restart required",
         0x80072EE2 => "request timed out",
-        _ => "query failed. Check source, network and policy",
+        _ => "command failed. Check source, network and policy",
     };
     format!("WinGet {reason} (0x{code:08X})")
 }

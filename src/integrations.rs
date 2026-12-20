@@ -20,7 +20,9 @@ use windows as platform;
 mod portable;
 #[cfg(unix)]
 use portable as platform;
+mod installer;
 mod links;
+pub use installer::{OriginalEnvironment, capture_environment, restore_environment};
 
 type Id = (u64, u64);
 
@@ -115,6 +117,22 @@ fn managed_target(s: &Snapshot, j: &Jdk) -> Result<(), String> {
     Ok(())
 }
 
+fn path_entries(previous: &str) -> Result<Vec<&str>, String> {
+    let mut quoted = false;
+    let entries = previous
+        .split(|c| {
+            if c == '"' {
+                quoted = !quoted;
+            }
+            c == ';' && !quoted
+        })
+        .collect();
+    if quoted {
+        return Err("Unbalanced quotes in machine PATH".into());
+    }
+    Ok(entries)
+}
+
 fn with_bin_first(previous: &str, bin: &Path) -> Result<String, String> {
     let desired = bin.to_str().ok_or("Unencodable managed PATH entry")?;
     if desired.contains([';', '"', '\0']) {
@@ -124,20 +142,11 @@ fn with_bin_first(previous: &str, bin: &Path) -> Result<String, String> {
     if !previous.is_empty() {
         // Keep empty entries, variable spelling and quoting, even around
         // semicolons within a quoted directory. Remove only our literal bin.
-        let mut quoted = false;
-        for value in previous.split(|c| {
-            if c == '"' {
-                quoted = !quoted;
-            }
-            c == ';' && !quoted
-        }) {
+        for value in path_entries(previous)? {
             if !same_path(Path::new(value.trim_matches('"')), bin) {
                 result.push(';');
                 result.push_str(value);
             }
-        }
-        if quoted {
-            return Err("Unbalanced quotes in machine PATH".into());
         }
     }
     if result.encode_utf16().count() >= 32767 {
