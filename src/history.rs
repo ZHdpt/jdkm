@@ -341,6 +341,36 @@ mod tests {
     }
 
     #[test]
+    fn repair_closes_the_pending_flag_without_rewriting_the_original_outcome() {
+        let root = tempfile::tempdir().unwrap();
+        let store = fixture(root.path());
+        let writer = store.lock().unwrap();
+        let c = Config::default();
+        let journal = store.machine.join("private/package.json");
+        fs::create_dir(journal.parent().unwrap()).unwrap();
+        fs::write(&journal, "test pending").unwrap();
+        append(
+            &store,
+            &writer,
+            &c,
+            "update",
+            false,
+            &Report {
+                exit_code: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(latest(&store, &c).unwrap().unwrap()["unresolved"], true);
+        fs::remove_file(journal).unwrap();
+        append(&store, &writer, &c, "repair", false, &Report::default()).unwrap();
+        let runs = query(&store, &c, None, false).unwrap();
+        assert_eq!(runs[0]["mode"], "repair");
+        assert_eq!(runs[0]["result"], "completed");
+        assert_eq!(runs[1]["result"], "failed");
+        assert_eq!(runs[1]["unresolved"], false);
+    }
+    #[test]
     fn expiry_uses_report_days_and_preserves_unresolved_journals() {
         let temp = tempfile::tempdir().unwrap();
         let store = fixture(temp.path());

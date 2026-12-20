@@ -58,8 +58,9 @@ fn compare(a: JavaVersion, b: JavaVersion) -> Ordering {
         })
 }
 
-/// Cross-check an independently observed runtime against its four-field MSI.
-/// A missing Temurin build cannot prove the package revision.
+/// Cross-check each observed number against the runtime, never against a
+/// guessed directory name. Temurin 17.0.21.1+2 was published in WinGet as
+/// 17.0.21.102 and installed with MSI DisplayVersion 17.0.21.10002.
 pub(crate) fn matches_package(vendor: &str, runtime: JavaVersion, package: [u32; 4]) -> bool {
     match vendor {
         "oracle" => runtime.release == package,
@@ -67,11 +68,12 @@ pub(crate) fn matches_package(vendor: &str, runtime: JavaVersion, package: [u32;
             let Some(build) = runtime.build.filter(|b| *b < 100) else {
                 return false;
             };
+            let patch = runtime.release[3];
             runtime.release[..3] == package[..3]
-                && runtime.release[3]
-                    .checked_mul(100)
-                    .and_then(|patch| patch.checked_add(build))
-                    == Some(package[3])
+                && patch < 100
+                && [100, 10_000]
+                    .iter()
+                    .any(|scale| patch * scale + build == package[3])
         }
         _ => false,
     }
@@ -250,6 +252,29 @@ impl Evidence {
         Ok(e)
     }
 
+    /// Check a completed operation independently of the prior registration
+    /// bound to the original offer. Recovery must apply the same checks.
+    pub(crate) fn verifies(&self, j: &Jdk) -> Result<bool, String> {
+        let Some(reg) = &j.registration else {
+            return Ok(false);
+        };
+        let Some(msi) = package_version(&reg.version, self.key.major) else {
+            return Ok(false);
+        };
+        let Some(offer) = package_version(&self.available, self.key.major) else {
+            return Ok(false);
+        };
+        let actual = java_version(j.runtime_version.as_deref().unwrap_or(&j.version))?;
+        let expected = java_version(&self.runtime)?;
+        Ok(j.major == self.key.major
+            && j.vendor == self.key.vendor
+            && j.architecture == "x64"
+            && actual.agrees_with(expected)
+            && (expected.build.is_none() || expected.build == actual.build)
+            && matches_package(&j.vendor, actual, msi)
+            && matches_package(&j.vendor, expected, offer))
+    }
+
     pub fn patch_for(&self, j: &Jdk) -> Result<bool, String> {
         let installed = j
             .registration
@@ -269,6 +294,10 @@ impl Evidence {
             return Err("Installed package revision and runtime build cannot be verified".into());
         }
         let remote = java_version(&self.runtime)?;
+        if before != after && self.verifies(j)? {
+            // Different encodings of the same verified build need no work.
+            return Ok(false);
+        }
         match (after.cmp(&before), compare(remote, local)) {
             (Ordering::Less, _) | (_, Ordering::Less) => Err("Downgrade blocked".into()),
             (Ordering::Equal, Ordering::Equal) => Ok(false),

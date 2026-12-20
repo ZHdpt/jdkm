@@ -12,6 +12,7 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Patch | A newer interim, update, patch or build within the same major and vendor. Pinning freezes automatic patch changes. |
 | Java version / runtime version | `JAVA_VERSION` identifies the Java release. `JAVA_RUNTIME_VERSION` or legacy `FULL_VERSION` can include the precise build. |
 | Package ID / package version | WinGet's distribution identifier and version. For example, `EclipseAdoptium.Temurin.21.JDK` package `21.0.13.102` corresponds to runtime `21.0.13.1+2`. Keep the two formats distinct. |
+| MSI display version | The product version registered by Windows Installer. Its last field can encode the same verified runtime differently from the WinGet package version. For Temurin `17.0.21.1+2` these were `17.0.21.10002` and `17.0.21.102`. |
 | Product code | Windows Installer identifier for a particular installed product. It may change during an upgrade. |
 | GA / EA | Generally available / early access. Only GA releases qualify for installation. |
 | LTS | Long-term support designation. An LTS acquired through feature tracking stays managed after the next GA. |

@@ -4,7 +4,6 @@ use crate::{
     Snapshot,
     catalog::{Catalog, Evidence, Key},
     config::Config,
-    discovery::java_version,
     host::{self, Host},
     in_use,
     integrations::{self, OriginalEnvironment},
@@ -226,13 +225,7 @@ fn reconcile(
         .registration
         .as_ref()
         .ok_or("Missing installed product code")?;
-    let runtime = java_version(j.runtime_version.as_deref().unwrap_or(&j.version))?;
-    let expected = java_version(&e.runtime)?;
-    if reg.version != e.available
-        || !runtime.agrees_with(expected)
-        || (expected.build.is_some() && runtime.build != expected.build)
-        || j.architecture != "x64"
-    {
+    if !e.verifies(j)? {
         return Err("Installed MSI or runtime does not match the approved offer".into());
     }
     let change = Change {
@@ -276,7 +269,7 @@ fn post_install(
             && j.managed
             && let Some(reg) = &j.registration
             && Some(&reg.product_code) == op.observed_code.as_ref()
-            && reg.version == op.offer.available
+            && op.offer.verifies(j)?
         {
             let result = Change {
                 key: key(j),
@@ -652,19 +645,30 @@ mod tests {
             .location
             .parent()
             .unwrap()
-            .join("jdk-17.0.21.102-hotspot");
+            .join("jdk-17.0.21.10002-hotspot");
         tools.create(&dir.join("bin"));
         fs::write(dir.join("release"),"IMPLEMENTOR=Eclipse Adoptium\nOS_ARCH=x86_64\nJAVA_VERSION=17.0.21.1\nJAVA_RUNTIME_VERSION=17.0.21.1+2\n").unwrap();
         fs::remove_file(reg.location.join("release")).unwrap();
         reg.location = dir.clone();
         reg.display_name = "Eclipse Temurin JDK with Hotspot 17.0.21.1+2 (x64)".into();
         reg.product_code = "{00000000-0000-0000-0001-000000000017}".into();
-        reg.version = e.available.clone();
+        reg.version = "17.0.21.10002".into();
         let expected = reg.product_code.clone();
         let (rebound, change) = reconcile(&c, &records, &next, &e, Some(&previous)).unwrap();
         assert_eq!(change.home, dir);
         assert_eq!(change.product_code, expected);
         assert_eq!(change.previous_code, Some(previous));
+        let verified = rebound.observe(&c, &next);
+        let j = target(&verified, &e.key).unwrap().unwrap();
+        let mut subsequent = e.clone();
+        subsequent.installed = Some("17.0.21.10002".into());
+        assert_eq!(subsequent.patch_for(j), Ok(false));
+        let mut wrong = verified.jdks.into_iter().find(|j| key(j) == e.key).unwrap();
+        wrong.registration.as_mut().unwrap().version = "17.0.21.10003".into();
+        assert!(!e.verifies(&wrong).unwrap());
+        wrong.registration.as_mut().unwrap().version = "17.0.21.10002".into();
+        wrong.runtime_version = Some("17.0.21.1+3".into());
+        assert!(!e.verifies(&wrong).unwrap());
         assert!(
             rebound
                 .observe(&c, &next)

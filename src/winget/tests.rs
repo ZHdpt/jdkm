@@ -79,6 +79,23 @@ fn redirected_rows_match_one_exact_product_in_both_locales() {
 }
 
 #[test]
+fn installed_temurin_msi_and_catalog_may_encode_the_same_build_differently() {
+    let table = "名称 ID 版本\n-----\nEclipse Temurin JDK with Hotspot 17.0.21.1+2 (x64) EclipseAdoptium.Temurin.17.JDK 17.0.21.10002";
+    assert!(correlate(table, ZH_ID, 17, "17.0.21.10002", "17.0.21.102").is_ok());
+    assert!(correlate(table, ZH_ID, 17, "17.0.21.102", "17.0.21.102").is_err());
+    assert!(
+        correlate(
+            &table.replace("+2", "+3"),
+            ZH_ID,
+            17,
+            "17.0.21.10002",
+            "17.0.21.102"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn contradictory_titles_and_product_labels_cannot_verify_an_exact_id() {
     let table = EN_VERSIONS.replace("Kit 27", "Kit 21");
     assert!(latest(&table, EN_ID, 27).is_err());

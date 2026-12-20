@@ -389,6 +389,16 @@ impl Context<'_> {
         };
         let proposal = repair::propose(&c, &s, &records, job, &support, (&path, home.as_deref()))
             .map_err(blocked)?;
+        let network = if online {
+            c.network.mode.as_str()
+        } else {
+            "offline"
+        };
+        let mut warnings: Vec<_> = proposal
+            .warnings
+            .iter()
+            .map(|w| Diagnostic::warning("integration", w))
+            .collect();
         if let Some(lock) = lock {
             let rescan =
                 || -> Result<Snapshot, String> { Ok(records.observe(&c, &host::capture()?)) };
@@ -403,15 +413,24 @@ impl Context<'_> {
             for j in fresh.jdks.iter().filter(|j| j.managed) {
                 platform::managed_home(&j.home).map_err(blocked)?;
             }
-            repair::execute(&self.store, &lock, &view, &c, &proposal, &support, rescan)
-                .map_err(failed)?;
+            let outcome =
+                repair::execute(&self.store, &lock, &view, &c, &proposal, &support, rescan);
+            if *job == Job::Repair {
+                // Keep the failed installer in history. A separate verified
+                // repair closes the hold only once the journals are clear.
+                let run = zhdpt_jdkm::packages::Report {
+                    exit_code: if outcome.is_ok() { 0 } else { 4 },
+                    ..Default::default()
+                };
+                if let Err(reason) =
+                    zhdpt_jdkm::history::append(&self.store, &lock, &c, "repair", false, &run)
+                {
+                    warnings.push(Diagnostic::warning("history.unavailable", reason));
+                }
+            }
+            outcome.map_err(failed)?;
         }
-        report["network"] = if online {
-            c.network.mode.as_str()
-        } else {
-            "offline"
-        }
-        .into();
+        report["network"] = network.into();
         report["projected_default"] = json!(proposal.selected);
         report["actions"] = json!(
             proposal
@@ -421,13 +440,7 @@ impl Context<'_> {
             "outcome":if self.cli.apply{"verified"}else{"preview"}}))
                 .collect::<Vec<_>>()
         );
-        report["warnings"] = json!(
-            proposal
-                .warnings
-                .iter()
-                .map(|w| Diagnostic::warning("integration", w))
-                .collect::<Vec<_>>()
-        );
+        report["warnings"] = json!(warnings);
         write_report(self.cli, report)
     }
 }

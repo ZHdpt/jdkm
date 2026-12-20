@@ -31,6 +31,7 @@ The last command previews adoption. **Bare `jdkm` can now start an interactive s
 
 | Document | What it covers |
 | --- | --- |
+| [Windows Sandbox field test](docs/field-test.md) | Guest results, field fixes and unverified cases |
 | [Release and scheduling](docs/m6.md) | Distribution, compatibility, scheduling, history and removal of the tool |
 | [Maintenance and retention](docs/m5.md) | Start a feature track and inspect fallback windows |
 | [Supervised package changes](docs/m4.md) | Install, patch and recover a verified package |

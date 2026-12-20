@@ -88,7 +88,7 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 **Demonstration.** Upgrade a lower major last. A fresh shell still selects the configured default. IDE-style stable paths and Maven toolchain selection resolve correctly. An injected failure leaves a precise recovery report. Running `update` again against the same successful fixture changes nothing.
 
-**Local evidence.** [M4 operator guide and verification](m4.md) covers the supervised development build. Both vendor qualification runs are pending.
+**Local evidence.** [M4 operator guide and verification](m4.md) covers the supervised development build. [One guest](field-test.md) has since exercised an Oracle install and a Temurin upgrade with recovery. Full vendor qualification remains pending.
 
 **First operational checkpoint.** This is the earliest candidate recommended for a supervised patch run outside the test VM, after reviewing its preview and the qualification evidence for the exact environment.
 
@@ -120,11 +120,11 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 - [ ] Build the locked `x86_64-pc-windows-msvc` release. Publish `jdkm.exe` and a ZIP containing that same binary, example configuration, usage, compatibility and recovery guides. Verify checksums and include a dependency and license inventory, release notes and instructions for removing jdkm without breaking JDK paths.
 - [x] Assign a review cadence for provider behavior and support data. Recheck before every feature release and whenever vendor terms, WinGet output or installer behavior changes.
 
-**Candidate evidence.** [Operation and release notes](m6.md) cover the local build, supported scope and outstanding limitations. The reviewed candidate passed 154 Windows and 150 Ubuntu tests, including schedule definitions, all four permission levels, revocation, queue replacement, history redaction and expiry. Local packaging verifies both formats and every ZIP entry. No public release or desktop qualification is implied.
+**Candidate evidence.** [Operation and release notes](m6.md) cover the local build, supported scope and outstanding limitations. The initial M6 snapshot passed 154 Windows and 150 Ubuntu tests, including schedule definitions, all four permission levels, revocation, queue replacement, history redaction and expiry. The [final field report](field-test.md#final-candidate) records subsequent fixes, test counts and checks on the populated guest. Local packaging verifies both formats and every ZIP entry. No public release or desktop qualification is implied.
 
 ## Windows release matrix
 
-The same release candidate must pass on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below are required tests, all pending. Use separate disposable x64 environments with snapshots for machine-changing tests.
+The same release candidate must pass on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below still require full qualification. The [sandbox field test](field-test.md) records partial evidence from one Windows 11 guest. Use separate disposable x64 environments with snapshots for machine-changing tests.
 
 | Qualification | Windows 10 22H2 x64 | Windows 11 x64 | Evidence to retain |
 | --- | --- | --- | --- |
