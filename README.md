@@ -1,8 +1,25 @@
 # zhdpt jdkm
 
-**v1.0 design finalized · 20 December 2026 · Implementation has not started**
+**v1.0 design finalized · 20 December 2026 · M1 read-only inventory complete with local verification**
 
-`jdkm` is a planned Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. WinGet installs and updates Oracle JDK and Eclipse Temurin system-wide in their vendor-default directories. Stable paths let projects keep using the same Java major across patch updates.
+`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. The current build inspects Oracle JDK, Eclipse Temurin, Java paths and Maven toolchains offline. WinGet installation, updates, ownership and repairs are planned for later milestones.
+
+## Try the read-only build
+
+From a Windows x64 Rust development shell, follow the [build and verification guide](docs/m1.md) or run these commands with Cargo dependencies available.
+
+```powershell
+cargo build --release --locked
+.\target\release\jdkm.exe list
+.\target\release\jdkm.exe current
+.\target\release\jdkm.exe doctor --offline
+.\target\release\jdkm.exe maven list --json
+.\target\release\jdkm.exe maven doctor
+```
+
+No setup or elevation is required to inspect a machine. All discovered resources remain unmanaged.
+
+## Project documents
 
 | Document | What it covers |
 | --- | --- |
@@ -23,7 +40,7 @@
 | [D5 · Automation](docs/design.md#maintenance-and-scheduling) | Preview by default. Scheduling is disabled until enabled and defaults to `patch`. Only explicit `full` enrollment authorizes unattended retirement after all retention and eligibility checks. |
 | [D6 · Platform](docs/design.md#platform-support-and-extensibility) | Ship a standalone `jdkm.exe` and a ZIP for both Windows targets. Use built-in Rust providers, default JDK directories and a portable planner. Defer custom installation paths and native Linux deployment. |
 
-## First use
+## Planned first use in v1.0
 
 On an existing machine, [automatic initialization](docs/design.md#automatic-initialization) offers a single review of detected JDKs, links and Maven entries. A matching resource stays unmanaged until selected. On a fresh machine, an empty profile requests no JDK installations.
 

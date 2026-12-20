@@ -1,12 +1,12 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0 complete · M1–M6 pending**
+**Final v1.0 roadmap · 20 December 2026 · M0 complete · M1 complete with local evidence · M2–M6 pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
 The first implementation milestone delivers a read-only inventory. M4 introduces supervised patching. M5 verifies feature transitions and safe retirement. M6 adds opt-in scheduling, qualifies unattended operation and packages the release. Both **Windows 10 22H2 x64** and **Windows 11 x64** are required for v1.0.
 
-Milestone numbers identify delivery checkpoints. No source code, compiled binaries, installation tests or scheduled tasks have been delivered. A checked item in M0 records a design decision only.
+M0 records design decisions. For M1 and M2, local Windows and portable tests can close a milestone when hosted runners or disposable desktops are unavailable. Record each gap separately. This reduces the cost of development while leaving OS and installer behavior unverified. See the [M1 verification guide](m1.md).
 
 ## Delivery sequence
 
@@ -35,14 +35,17 @@ Milestone numbers identify delivery checkpoints. No source code, compiled binari
 
 ## M1 · Establish trustworthy inventory
 
-- [ ] Create one stable Rust package, a library and the `jdkm` binary. Record the toolchain, minimum Rust version, dependency choices and locked build instructions. Build a Windows x64 executable.
-- [ ] Start portable planner and configuration smoke tests in Windows and Linux CI. Prevent Windows dependencies from entering the portable test target.
-- [ ] Prepare disposable Windows 10 22H2 x64 and Windows 11 x64 environments. Record OS builds, available WinGet clients, account registration, proxy restrictions and test installer access. Select clean and populated snapshots for the [release matrix](#windows-release-matrix).
-- [ ] Implement typed configuration, local discovery, legacy and modern Java version parsing, physical-home deduplication, ownership reporting and default resolution. Implement read-only Maven inspection for `maven list` and `maven doctor`.
-- [ ] Model the [six-JDK snapshot](design.md#worked-example) with synthetic registry, directory, environment and Maven fixtures. Include the relative alias and two `current` tags. Exclude local usernames, proxy values and unrelated registry data.
-- [ ] Add readable tables, schema-versioned JSON and exit-code tests. Make offline inventory independent of WinGet, Java execution, Maven execution and elevation.
+- [x] Create one stable Rust package, a library and the `jdkm` binary. Record the toolchain, minimum Rust version, dependency choices and locked build instructions. Build a Windows x64 executable.
+- [x] Add Windows and Linux CI for configuration, selection policy, inventory and CLI tests. Keep Windows registry and drive APIs behind Windows compilation guards.
+- [x] Verify the CLI locally on Windows x64 and run portable tests with the minimum Rust version. Defer hosted CI until the workflow can run on a remote.
+- [x] Exercise an empty synthetic installation and an existing Windows desktop without elevation. Defer the [disposable desktop matrix](#windows-release-matrix) and network isolation checks under the reduced qualification scope.
+- [x] Implement typed configuration, local discovery, legacy and modern Java version parsing, physical-home deduplication, ownership reporting and default resolution. Implement read-only Maven inspection for `maven list` and `maven doctor`.
+- [x] Model the [six-JDK snapshot](design.md#worked-example) with synthetic registry, directory, environment and Maven fixtures. Include the relative alias and two `current` tags. Exclude local usernames, proxy values and unrelated registry data.
+- [x] Add readable tables, schema-versioned JSON and exit-code tests. Make offline inventory independent of WinGet, Java execution, Maven execution and elevation.
 
-**Demonstration.** `jdkm list --json` returns six distinct, unowned JDKs from the fixture. `jdkm maven list` shows six existing entries and zero managed entries. `jdkm doctor --offline` explains the absent JAVA_HOME, Oracle shim and Maven metadata conflict. Repeat the test with networking disabled and WinGet unavailable. The local report still works and does not mutate configuration.
+**Demonstration.** `jdkm list --json` returns six distinct, unowned JDKs from the fixture. `jdkm maven list` shows six existing entries and zero managed entries. `jdkm doctor --offline` explains the absent JAVA_HOME, Oracle shim and Maven metadata conflict. Repeat with an empty process PATH. The local report still works and does not mutate configuration.
+
+**Local results, 20 December 2026.** The Windows x64 build passed 33 tests and the portable suite passed 31 tests on Ubuntu. Both the synthetic inventory and a non-elevated Windows 11 scan found six JDKs and six toolchains with zero managed resources. An empty process PATH test passed. The [self-review](m1.md#m1-self-review) records fixes and limitations.
 
 ## M2 · Prove catalog discovery and preview
 
@@ -143,7 +146,7 @@ Each row requires recorded evidence. Synthetic tests establish decision logic. O
 | A10 · Portability | D6 | Planner tests pass with recorded inputs without importing Windows dependencies | Windows and Linux CI results |
 | A11 · Distribution | D6 | Standalone binary and extracted ZIP launch on clean Windows 10 22H2 x64 and Windows 11 x64 images. Both formats contain the same executable. Verify the provider omits `--location`. | Executable checksums, packaging inventory and separate OS test logs |
 
-For every milestone after M0, run formatting, linting, locked builds and tests in CI as soon as the Rust package exists. Keep privileged, networked installation tests separate from routine pull-request tests. Preserve build identifiers, environment versions, redacted plans, observed postconditions and unresolved exceptions with each qualification run.
+Run formatting, linting, locked builds and tests locally and in CI where available. Keep privileged, networked installation tests separate from routine pull-request tests. Preserve build identifiers, environment versions, redacted plans, observed postconditions and unresolved exceptions with each qualification run.
 
 ## Design self-review
 

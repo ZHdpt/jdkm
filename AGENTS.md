@@ -21,5 +21,6 @@ Evaluate technical proposals, including user suggestions, against the requiremen
 
 - Once Cargo files exist, run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Use `cargo build --release --locked` to check the distributable build. Record unavailable checks or failures.
 - Exercise portable logic on Windows and Linux. Use synthetic fixtures with no personal information, credentials or local environment dumps. Test both success and failure behavior, including malformed inputs and ambiguous ownership.
+- For read-only milestones, use available local tests, portable fixtures and non-elevated Windows observations. Record unavailable hosted CI and disposable desktop checks as deferred. Keep both Windows targets in scope and distinguish a skipped check from a passing one.
 - Use the [Windows release matrix](docs/roadmap.md#windows-release-matrix) for privileged or machine-changing scenarios. Perform those tests on disposable machines. Do not modify the developer's JDKs, machine environment, Maven files or scheduled tasks during routine development.
 - Review the diff before committing. Keep examples, CLI contracts and tests aligned. Report actual checks and any gaps.

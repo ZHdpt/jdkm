@@ -26,6 +26,7 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Inventory | Read-only observations about packages, physical homes, aliases, environment and toolchains. |
 | Physical home | The actual JDK directory, identified independently of any links that lead to it. Multiple aliases can reach one installation. |
 | Adoption candidate | An existing, uniquely matched resource that can be offered for explicit enrollment. Discovery alone gives no authority to change it. |
+| Local candidate | The JDK that the configured default strategy would select using local registration and inventory evidence. It can differ from the Java on PATH. Vendor maintenance and management status require separate evidence. |
 | Managed / unmanaged | A managed resource has a verified creation or adoption record. Package, link and XML ownership are independent. A resource without that evidence is unmanaged. |
 | Vendor-owned | A resource maintained by the installer, such as an Oracle per-major junction. Validate and reuse it. |
 | Conflict | Contradictory or ambiguous evidence, such as two homes sharing the configured uniqueness key. Hold affected changes for review. |
