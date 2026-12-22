@@ -1,4 +1,4 @@
-# zhdpt jdkm 1.0.0-rc.3 | Schema 1 | Configuration reference
+# zhdpt jdkm 1.0.0-rc.4 | Schema 1 | Configuration reference
 # See configuration.md for command behavior, ownership and missing JDKs.
 # Active lines reproduce the built-in defaults. Optional examples are commented.
 # A missing profile already gives these defaults. You can keep just the sections

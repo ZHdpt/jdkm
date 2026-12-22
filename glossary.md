@@ -66,7 +66,8 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Feature track | An explicitly configured starting major that can advance to the latest supported GA, including an LTS. |
 | Retention window | Time to keep an EOL non-LTS usable with its verified successor. Default seven days from the later of confirmed EOL and successful local verification. |
 | Retirement | Authorized removal of an eligible tracked non-LTS predecessor after revalidation. Expiry alone grants no removal authority. |
-| [Qualified removal](docs/qualification.md#qualified-products) | A tested combination of WinGet client, Windows build and revision, architecture, package ID, installed MSI version, machine scope and product code. Eligibility and permission are checked separately. |
+| [Native MSI removal](docs/design.md#native-msi-removal) | Ask Windows Installer to remove one verified machine product by its registered product code. All removal workflows share this adapter. |
+| [Removal qualification](docs/qualification.md#qualified-products) | Evidence from testing a particular removal provider and environment. RC2 used a fixed WinGet list. RC4 checks live MSI identity separately from authorization and release testing. |
 | Protected / pinned | Both block retirement, explicit uninstall and vendor replacement. Pinning also blocks automatic patching and restoration. |
 | Projected default | The vendor and major the planner expects after verification of the proposed changes. A blocked or manual selection preserves the existing default. |
 | Preview / apply | A preview describes changes without making them. `--apply` recomputes and executes authorized work within the requested scope. |

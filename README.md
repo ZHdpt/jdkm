@@ -1,8 +1,8 @@
 # zhdpt jdkm
 
-**1.0.0-rc.3 development build · Managed JDK lifecycle**
+**1.0.0-rc.4 development build · Native MSI removal**
 
-`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. Only two [exact MSI products](docs/qualification.md#qualified-products) qualify for retirement on the tested Windows and WinGet builds. Scheduling remains opt-in and defaults to `patch`.
+`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. RC4 uses [native MSI removal](docs/design.md#native-msi-removal). Live removal trials are pending. Use a disposable desktop for machine changes. Re-enroll existing schedules after changing the executable. Scheduling remains opt-in and defaults to `patch`.
 
 ## Start with read-only commands
 
@@ -43,13 +43,13 @@ Preview `jdkm uninstall 21 --vendor oracle`. Review the MSI, installation, affec
 
 If no surviving product satisfies the requirement, choose `--remove-requirement` to prevent reinstallation or `--keep-requirement` to allow it. An interactive apply can ask. Approve `--stop-track` separately for an active track. Use `default` to select a different fixed default first or review `--clear-default`. With survivors, clearing an affected fixed selection saves the highest-major rule. Clearing the last owned default also removes its global alias and managed environment settings. Manual references block removal.
 
-Uninstall is foreground only. Existing [exact WinGet qualifications](docs/qualification.md) still apply. Unsupported builds or product identities remain blocked, including Oracle 21. A failed or interrupted removal may require `jdkm repair --apply` from the original account. Recovery does not rerun the installer.
+Explicit uninstall is foreground only. JDKM uses Windows Installer for all removals, including approved automatic retirement. It checks the exact machine product at runtime. A failed or interrupted removal may require `jdkm repair --apply` from the original account. Recovery does not rerun the installer or switch to a different uninstaller.
 
 ### Replace a vendor
 
-Review a same-major change with `jdkm replace 21 --from oracle --to temurin`. The example keeps an unrelated Oracle 27 global default and shows both vendor aliases. **Oracle 21 removal is still unqualified.** This preview reports the hold before JDKM installs anything. There is no force option.
+Review a same-major change with `jdkm replace 21 --from oracle --to temurin`. The example keeps an unrelated Oracle 27 global default and shows both vendor aliases. RC4 checks Oracle 21 against the live MSI registration before installing the successor. WinGet pins and proxy settings still apply. An ambiguous or changed product blocks removal. There is no force option.
 
-For a qualified pair, verify the vendor rules, Maven selectors, available space for both installations and paths used by IDEs or services. A neutral requirement stays neutral. Add `--sync-config` to approve the listed vendor-specific changes when required, then `--apply` for the reviewed operation. The command uses the machine profile. It never widens the allowed vendor list. An external destination needs explicit adoption first.
+Before switching vendors, verify the vendor rules, Maven selectors, available space for both installations and paths used by IDEs or services. A neutral requirement stays neutral. Add `--sync-config` to approve the listed vendor-specific changes when required, then `--apply` for the reviewed operation. The command uses the machine profile. It never widens the allowed vendor list. An external destination needs explicit adoption first.
 
 JDKM verifies the successor before staging the switch. It preserves custom Maven XML, changes owned fields and checks the remaining JDKs before publishing the new ownership and profile. If both products remain after an interruption, inspect `jdkm doctor --offline`. Resolve any pending journal using `repair --apply` from the original account, then preview the same `replace` operation to reuse the verified destination. Unknown installer outcomes remain on hold. A missing source must be restored first or explicitly released before reviewing a separate install.
 
@@ -85,6 +85,7 @@ JDKM verifies the successor before staging the switch. It preserves custom Maven
 | [D9 · Replacement](docs/design.md#managed-jdk-lifecycle) | Verify a same-major successor before approved vendor migration. |
 | [D10 · Transparency](docs/design.md#managed-jdk-lifecycle) | Explain effective configuration, sources and decisions by major. |
 | [D11 · Uninstall](docs/design.md#managed-jdk-lifecycle) | Review exact removal, dependencies, fallback and requirement changes together. |
+| [D12 · Native MSI removal](docs/design.md#native-msi-removal) | Verify one machine product and remove only its product code. Keep the same checks for unattended retirement. |
 
 ## First use
 

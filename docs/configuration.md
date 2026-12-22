@@ -1,5 +1,7 @@
 # Configuring zhdpt jdkm
 
+RC4 keeps schema 1. [Native MSI removal](design.md#native-msi-removal) is automatic for approved JDK removals. No new configuration key is required. WinGet still supplies pins, discovery, installation and upgrade operations.
+
 **RC2 baseline · TOML schema 1** · [What happens after an uninstall](#if-i-uninstall-a-jdk-in-windows) · [Every setting](#schema-1-reference) · [RC3 changes](#accepted-changes-beyond-rc2)
 
 **Using RC3?** See the [current command guide](../README.md#profile-and-ownership) for configuration commands, release, restoration, explicit uninstall and vendor migration. RC3 retains the RC2 settings below and adds `reconciliation.missing`. See `docs/configuration-reference.toml` for the full annotated schema.

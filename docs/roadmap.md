@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Windows roadmap · M0–M6 baseline · [M7–M11 lifecycle work](#lifecycle-delivery) · desktop qualification pending**
+**Windows roadmap · M0–M6 baseline · [M7–M12 lifecycle work](#lifecycle-delivery) · desktop qualification pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -124,7 +124,7 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 ## Lifecycle delivery
 
-[Accepted decisions D7–D11](design.md#managed-jdk-lifecycle) extend the RC2 baseline. Implement, review, test and commit each milestone separately. Preserve existing state and opt-in permissions. Report live qualification separately from fixture results.
+[Accepted decisions D7–D12](design.md#managed-jdk-lifecycle) extend the RC2 baseline. Implement, review, test and commit each milestone separately. Preserve existing state and opt-in permissions. Report live qualification separately from fixture results.
 
 | Milestone | Acceptance examples | Status |
 | --- | --- | --- |
@@ -133,8 +133,9 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 | M9 · Shared removal | Isolate exact targeting, approvals, integration staging and recoverable execution from D2 retirement decisions. Retain RC2 safeguards under failure, restart and re-entry. | Implemented. 206 Windows and 202 Ubuntu tests. Exercised reversible default changes, XML and profile replay guards and lost installer results. No change to exact MSI qualification. |
 | M10 · Explicit uninstall | Exercise one unambiguous managed target, pins, requirements, active track, fallback defaults, last JDK and shared references. No unattended expansion. | Implemented. 215 Windows and 211 Ubuntu tests. Host Oracle 21 preview verified exact MSI hold, owned Maven and alias impact. No live uninstall. |
 | M11 · Vendor replacement | Exercise Oracle 21 to Temurin 21 with preserved Oracle 27 default, minimum approved profile edits, owned Maven migration, failed successor, interruption and survivor checks. | Implemented. RC3 passed 228 Windows and 224 Ubuntu tests. Verified Windows x64 packaging. Oracle 21 host preview preserved Oracle 27 as projected default and held on exact qualification before installing Temurin. Live migration pending. |
+| M12 · Native MSI removal | Use the exact Windows Installer product code for explicit uninstall, replacement, foreground and scheduled retirement. Exercise rejected and changed identities, revoked approvals, pins, failures, restarts and no replay. | Planned |
 
-**Deferred field evidence.** RC2 qualified only [two MSI products](qualification.md#qualified-products). Qualify additional tuples, especially Oracle 21, on disposable desktops before enabling their removal. Check real rollback and recovery, multiple accounts, scheduler re-enrollment and both OS families. Never infer removal coverage from successful patch installation.
+**Deferred field evidence.** The [RC2 trials](qualification.md#qualified-products) tested WinGet uninstall. Verify [D12](design.md#native-msi-removal) independently on disposable desktops. Include Oracle 21 to Temurin 21 with an unrelated default, removal of each vendor, both retirement modes, a matching per-user product, installer errors, restart recovery and re-enrollment on both OS families. Preserve before and after registrations, MSI events, surviving hashes and toolchain files.
 
 ## Windows release matrix
 
@@ -154,7 +155,7 @@ Use the observed WinGet 1.30.320 and Maven 3.9.12 as reference versions. Determi
 
 ## First release criteria
 
-Each row requires recorded evidence. Synthetic tests establish decision logic. Only disposable-machine integration runs establish Windows installer behavior. A release must list unqualified combinations and disable their mutating operations. The decision IDs refer to the README.
+Each row requires recorded evidence. Synthetic tests establish decision logic. Only disposable-machine integration runs establish Windows installer behavior. Keep the development candidate separate from final release qualification. Block unsafe or ambiguous targets at runtime. The decision IDs refer to the README.
 
 | Acceptance case | Decision | Required result | Evidence |
 | --- | --- | --- | --- |

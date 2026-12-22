@@ -11,6 +11,7 @@ Evaluate technical proposals, including user suggestions, against the requiremen
 ## Find the right code
 
 - For installation, patching and retention, start at `src/plan/prepare.rs` and `src/packages.rs`. Reuse the start-of-run feature track and the locked observation. See [package recovery](docs/m4.md) and [retention](docs/m5.md).
+- For [native MSI removal](docs/design.md#native-msi-removal), follow `src/packages/removal.rs` and `src/packages/msi.rs`. Keep live MSI calls out of routine tests. Never fall back to a second uninstaller.
 - For setup, defaults, links and Maven, follow [ownership](docs/m3.md) through `ownership.rs` and `repair.rs`. Preserve Oracle junctions, unowned resources and unrelated XML. Keep user files separate from machine writes.
 - For [scheduling and history](docs/m6.md), check `tasks::authorize`, `workflow/schedule.rs` and `history.rs`. Recovery must preserve uncertain outcomes. Redacted summaries never confer permission.
 
