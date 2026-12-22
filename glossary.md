@@ -67,7 +67,7 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Retention window | Time to keep an EOL non-LTS usable with its verified successor. Default seven days from the later of confirmed EOL and successful local verification. |
 | Retirement | Authorized removal of an eligible tracked non-LTS predecessor after revalidation. Expiry alone grants no removal authority. |
 | [Qualified removal](docs/qualification.md#qualified-products) | A tested combination of WinGet client, Windows build and revision, architecture, package ID, installed MSI version, machine scope and product code. Eligibility and permission are checked separately. |
-| Protected / pinned | Protection blocks retirement and vendor replacement. Pinning additionally prevents automatic patching. |
+| Protected / pinned | Both block retirement, explicit uninstall and vendor replacement. Pinning also blocks automatic patching and restoration. |
 | Projected default | The vendor and major the planner expects after verification of the proposed changes. A blocked or manual selection preserves the existing default. |
 | Preview / apply | A preview describes changes without making them. `--apply` recomputes and executes authorized work within the requested scope. |
 | Update / maintain / repair | Update patches existing installations. Maintain also handles configured additions and feature transitions. Repair reconciles owned integrations without invoking installers. |

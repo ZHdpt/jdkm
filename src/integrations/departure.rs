@@ -18,6 +18,66 @@ pub struct Departure {
 }
 
 impl Departure {
+    /// Include the receiving vendor's current alias in the same reversible
+    /// stage. The global default remains unchanged unless its JDK is leaving.
+    pub(crate) fn destination(
+        &mut self,
+        c: &Config,
+        s: &Snapshot,
+        next: &mut Records,
+        to: &crate::catalog::Key,
+        support: &Support,
+    ) -> Result<(), String> {
+        if !c.links.manage_vendor_current {
+            return Ok(());
+        }
+        let candidates = || s.jdks.iter().filter(|p| p.managed && p.vendor == to.vendor);
+        if !candidates().all(|p| support.known(p) && p.alias_valid) {
+            return Err("Cannot verify destination vendor defaults".into());
+        }
+        let j = candidates()
+            .filter(|p| support.lines.contains_key(&key(p)))
+            .max_by_key(|p| p.major)
+            .ok_or("No supported vendor default")?;
+        managed_target(s, j)?;
+        let path = j
+            .home
+            .parent()
+            .ok_or("Missing vendor root")?
+            .join(&c.links.vendor_directory)
+            .join(&c.links.vendor_current);
+        if self.changes.links.iter().any(|l| same_path(&l.path, &path)) {
+            return Err("Default aliases overlap".into());
+        }
+        self.changes.guard(&j.alias, &j.home, None)?;
+        if let Some(l) = next
+            .machine
+            .links
+            .iter()
+            .find(|l| same_path(&path, &l.path))
+        {
+            self.changes.links.push(l.clone());
+        }
+        self.changes.alias(&path, &j.home, false)?;
+        if let Some(link) = self
+            .changes
+            .links
+            .iter()
+            .find(|l| same_path(&l.path, &path))
+        {
+            next.machine.links.retain(|l| !same_path(&l.path, &path));
+            next.machine.links.push(link.clone());
+        }
+        next.machine
+            .vendor_defaults
+            .retain(|k| k.vendor != to.vendor);
+        next.machine.vendor_defaults.push(key(j));
+        next.machine.vendor_defaults.sort();
+        self.actions.append(&mut self.changes.actions);
+        self.actions.append(&mut self.changes.warnings);
+        Ok(())
+    }
+
     /// Supply the approved effective configuration and a proposed revision
     /// with the departing product already released. No live writes here.
     pub fn plan(

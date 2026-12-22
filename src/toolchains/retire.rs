@@ -109,20 +109,13 @@ pub(super) fn migrate_node(
         refresh(text, node, name, &mut old, new, &mut changes)?;
     }
     let config = maven::child(node, "configuration")?.ok_or("Missing Maven configuration")?;
-    let field = maven::child(config, "jdkHome")?.ok_or("Missing Maven jdkHome")?;
-    let mut values = field
-        .children()
-        .filter(|n| n.is_text() && !n.text().unwrap_or_default().trim().is_empty());
-    let range = values.next().ok_or("Missing Maven jdkHome text")?.range();
-    let raw = &text[range.clone()];
-    if values.next().is_some() || raw.contains('<') {
-        return Err("Cannot migrate mixed or CDATA jdkHome text".into());
-    }
-    let start = range.start + raw.len() - raw.trim_start().len();
-    changes.push((
-        start..range.start + raw.trim_end().len(),
-        escape(to.alias.to_str().ok_or("Invalid Maven alias")?),
-    ));
+    replace_text(
+        text,
+        config,
+        "jdkHome",
+        to.alias.to_str().ok_or("Invalid Maven alias")?,
+        &mut changes,
+    )?;
     changes.sort_unstable_by_key(|(range, _)| range.start);
     let mut after = text.to_owned();
     for (range, replacement) in changes.into_iter().rev() {

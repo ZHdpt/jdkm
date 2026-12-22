@@ -31,6 +31,8 @@ struct Journal {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Staging {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<Key>,
     profile: crate::profile::Change,
     defaults: integrations::Departure,
     original: String,
@@ -199,6 +201,7 @@ fn safe(c: &Config, r: &Records, h: &Host, s: &Snapshot, k: &Key) -> Checked<()>
 
 /// A reviewed change to defaults and ownership. Absent during D2 retirement.
 pub(super) struct Adjustment {
+    pub replacement: Option<Key>,
     pub view: store::View,
     pub next: Records,
     pub profile: crate::profile::Change,
@@ -288,7 +291,16 @@ impl Request<'_> {
             if !c.maven.enabled || !c.maven.auto_sync {
                 return Err("Maven integration suspended".into());
             }
-            let edit = toolchains::retire(c, &s, records.entries(c), j)?;
+            let edit = if let Some(to) = self
+                .adjustment
+                .as_ref()
+                .and_then(|a| a.replacement.as_ref())
+            {
+                let destination = target(&s, to)?.ok_or("Replacement target disappeared")?;
+                toolchains::migrate(c, &s, records.entries(c), j, destination)?
+            } else {
+                toolchains::retire(c, &s, records.entries(c), j)?
+            };
             next.replace_entries(c, edit.records.clone());
             Some(edit)
         } else {
@@ -358,10 +370,29 @@ impl Request<'_> {
             major_alias: j.alias.clone(),
             survivors: baseline.clone(),
             alias,
-            xml: edit.as_ref().map(RetirementXml::capture).transpose()?,
+            xml: edit
+                .as_ref()
+                .map(|edit| {
+                    if self
+                        .adjustment
+                        .as_ref()
+                        .is_some_and(|a| a.replacement.is_some())
+                    {
+                        let row = records
+                            .entries(c)
+                            .iter()
+                            .find(|r| r.major == k.major && r.vendor == k.vendor)
+                            .ok_or("Missing original Maven binding")?;
+                        RetirementXml::capture_migration(edit, row)
+                    } else {
+                        RetirementXml::capture(edit)
+                    }
+                })
+                .transpose()?,
             installation,
             environment: environment.clone(),
             staged: self.adjustment.as_ref().map(|a| Staging {
+                replacement: a.replacement.clone(),
                 defaults: a.defaults.clone(),
                 profile: a.profile.clone(),
                 original: baseline.clone(),
@@ -619,6 +650,11 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
             return Err("Unconfirmed uninstall. Inspect installer status and retained backups. No action replayed.".into());
         }
         Phase::Staging | Phase::Rejected | Phase::Failed | Phase::RollingBack => {
+            let mut recovery = c.clone();
+            if op.staged.as_ref().is_some_and(|s| s.replacement.is_some()) {
+                recovery.distribution.uniqueness = crate::config::Uniqueness::VendorMajor;
+            }
+            let c = &recovery;
             let original = Records::decode(&view)?;
             let s = original.observe(c, &host::capture()?);
             intact(&s, &op.key, &op.code, &op.home)?;

@@ -45,6 +45,14 @@ If no surviving product satisfies the requirement, choose `--remove-requirement`
 
 Uninstall is foreground only. Existing [exact WinGet qualifications](docs/qualification.md) still apply. Unsupported builds or product identities remain blocked, including Oracle 21. A failed or interrupted removal may require `jdkm repair --apply` from the original account. Recovery does not rerun the installer.
 
+### Replace a vendor
+
+Review a same-major change with `jdkm replace 21 --from oracle --to temurin`. The example keeps an unrelated Oracle 27 global default and shows both vendor aliases. **Oracle 21 removal is still unqualified.** This preview reports the hold before JDKM installs anything. There is no force option.
+
+For a qualified pair, verify the vendor rules, Maven selectors, available space for both installations and paths used by IDEs or services. A neutral requirement stays neutral. Add `--sync-config` to approve the listed vendor-specific changes when required, then `--apply` for the reviewed operation. The command uses the machine profile. It never widens the allowed vendor list. An external destination needs explicit adoption first.
+
+JDKM verifies the successor before staging the switch. It preserves custom Maven XML, changes owned fields and checks the remaining JDKs before publishing the new ownership and profile. If both products remain after an interruption, inspect `jdkm doctor --offline`. Resolve any pending journal using `repair --apply` from the original account, then preview the same `replace` operation to reuse the verified destination. Unknown installer outcomes remain on hold. A missing source must be restored first or explicitly released before reviewing a separate install.
+
 ## Project documents
 
 | Document | What it covers |

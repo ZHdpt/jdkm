@@ -2,6 +2,7 @@
 //! review is produced for preview, approval, and blocked qualification.
 use super::*;
 use crate::{Diagnostic, plan::Action, profile, release::Requirement};
+mod replacement;
 
 pub struct Explicit<'a> {
     pub store: &'a Store,
@@ -15,6 +16,7 @@ pub struct Explicit<'a> {
 }
 
 struct Proposed {
+    replacement: Option<Key>,
     next: Records,
     edits: Vec<profile::Edit>,
     details: Vec<String>,
@@ -28,7 +30,7 @@ struct Source {
 }
 
 impl Explicit<'_> {
-    fn source(&self) -> Checked<Source> {
+    fn source(&self, destination: Option<&Key>) -> Checked<Source> {
         if self.offline && self.writer.is_some() {
             return Err("Live removal requires online evidence".into());
         }
@@ -46,8 +48,14 @@ impl Explicit<'_> {
         profile::Change::prepare(self.before, &[])?.check(self.store)?;
         let view = self.store.read()?;
         let records = Records::decode(&view)?;
-        let c = records.effective(self.profile);
+        let mut c = records.effective(self.profile);
+        if destination.is_some() {
+            c.distribution.uniqueness = crate::config::Uniqueness::VendorMajor
+        }
         let scan = records.observe(&c, &host::capture()?);
+        if let Some(to) = destination {
+            replacement::pair(self.profile, &scan, self.key, to)?
+        }
         Ok(Source {
             view,
             records,
@@ -142,7 +150,7 @@ impl Explicit<'_> {
 
     pub fn uninstall(&self, o: &uninstall::Options) -> Checked<Report> {
         let mut report = Report::default();
-        let source = self.source()?;
+        let source = self.source(None)?;
         let run = || -> Checked<()> {
             self.review_source(&source, "uninstall", &mut report)?;
             let (next, edits, details) =
@@ -154,6 +162,7 @@ impl Explicit<'_> {
                 ));
             }
             let proposal = Proposed {
+                replacement: None,
                 next,
                 edits,
                 details,
@@ -202,6 +211,9 @@ impl Explicit<'_> {
         let j = target(&scan, k)?.ok_or("Missing removal target")?;
         let change = profile::Change::prepare(self.before, &proposal.edits)?;
         let mut c = proposal.next.effective(&change.proposed(self.store)?);
+        if proposal.replacement.is_some() {
+            c.distribution.uniqueness = crate::config::Uniqueness::VendorMajor
+        }
         c.network = self.network.clone();
         if change.changed() {
             report.plan.warnings.push(Diagnostic::warning(
@@ -221,14 +233,29 @@ impl Explicit<'_> {
             if !c.maven.enabled || !c.maven.auto_sync {
                 return Err("Maven integration is suspended".into());
             }
-            let edit = crate::toolchains::retire(&c, &scan, records.entries(&c), j)?;
-            proposal.details.push(format!(
-                "Back up {} and remove only the owned entry.",
-                edit.file.display()
-            ));
+            let (edit, action) = if let Some(to) = &proposal.replacement {
+                let other = target(&scan, to)?.ok_or("Replacement target missing")?;
+                (
+                    crate::toolchains::migrate(&c, &scan, records.entries(&c), j, other)?,
+                    "migrate only the owned fields",
+                )
+            } else {
+                (
+                    crate::toolchains::retire(&c, &scan, records.entries(&c), j)?,
+                    "remove only the owned entry",
+                )
+            };
+            proposal
+                .details
+                .push(format!("Back up {} and {action}.", edit.file.display()));
             proposal.details.extend(edit.warnings);
         }
-        let index = report.plan.actions.len() - 1;
+        let index = report
+            .plan
+            .actions
+            .len()
+            .checked_sub(1)
+            .ok_or("Missing explicit removal review")?;
         let append = |report: &mut Report, details: &[String]| {
             if !details.is_empty() {
                 let text = &mut report.plan.actions[index].reason;
@@ -243,7 +270,7 @@ impl Explicit<'_> {
         let at = now();
         let changes_default = records.machine.active.as_ref() == Some(k)
             || records.machine.vendor_defaults.contains(k);
-        let support = if !self.offline && changes_default {
+        let support = if !self.offline && (changes_default || proposal.replacement.is_some()) {
             Support::fetch(&c, &scan, at)
         } else {
             Support::default()
@@ -254,7 +281,10 @@ impl Explicit<'_> {
                 .warnings
                 .push(Diagnostic::warning("default.support", w))
         }
-        let defaults = integrations::Departure::plan(
+        if let Some(to) = &proposal.replacement {
+            replacement::supported(&c, &proposal.next, to, &support)?;
+        }
+        let mut defaults = integrations::Departure::plan(
             &c,
             &scan,
             &records,
@@ -263,6 +293,9 @@ impl Explicit<'_> {
             &support,
             proposal.clear_last,
         )?;
+        if let Some(to) = &proposal.replacement {
+            defaults.destination(&c, &scan, &mut proposal.next, to, &support)?;
+        }
         append(report, &defaults.actions);
         let m = &proposal.next.machine;
         report.plan.projected_default = m.active.clone();
@@ -306,6 +339,12 @@ impl Explicit<'_> {
             }
         };
         let eligible = |_: &Records, s: &Snapshot| {
+            if let Some(to) = &proposal.replacement {
+                replacement::pair(self.profile, s, k, to)?;
+                if !target(s, to)?.is_some_and(|other| other.managed && other.alias_valid) {
+                    return Err("Lost verified replacement target".into());
+                }
+            }
             let observed = target(s, k)?
                 .filter(|p| p.managed)
                 .ok_or("Source ownership changed")?;
@@ -335,6 +374,7 @@ impl Explicit<'_> {
             policy: "explicit",
             reason: &description,
             adjustment: Some(removal::Adjustment {
+                replacement: proposal.replacement.clone(),
                 view,
                 next: proposal.next,
                 profile: change.clone(),

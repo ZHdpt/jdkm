@@ -16,8 +16,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod migrate;
 pub(crate) mod publish;
 mod retire;
+pub use migrate::migrate;
 pub use publish::apply;
 pub use retire::{RetirementXml, retire, undo_retirement};
 
@@ -241,7 +243,19 @@ fn refresh(
         return Ok(());
     }
     let provides = maven::child(node, "provides")?.ok_or("Missing Maven provides element")?;
-    let field = maven::child(provides, name)?.ok_or("Missing owned Maven field")?;
+    replace_text(text, provides, name, &new, changes)?;
+    *old = new;
+    Ok(())
+}
+
+fn replace_text(
+    text: &str,
+    parent: Node<'_, '_>,
+    name: &str,
+    value: &str,
+    changes: &mut Vec<Change>,
+) -> Result<(), String> {
+    let field = maven::child(parent, name)?.ok_or("Missing owned Maven field")?;
     let mut values = field
         .children()
         .filter(|n| n.is_text() && !n.text().unwrap_or_default().trim().is_empty());
@@ -253,8 +267,7 @@ fn refresh(
         ));
     }
     let start = range.start + raw.len() - raw.trim_start().len();
-    changes.push((start..range.start + raw.trim_end().len(), escape(&new)));
-    *old = new;
+    changes.push((start..range.start + raw.trim_end().len(), escape(value)));
     Ok(())
 }
 

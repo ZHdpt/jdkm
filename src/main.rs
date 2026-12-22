@@ -58,6 +58,8 @@ enum Command {
     Release(workflow::reconcile::Decision),
     /// Remove one verified managed JDK and reconcile its owned references.
     Uninstall(workflow::reconcile::Decision),
+    /// Migrate a managed JDK to another vendor of the same major.
+    Replace(workflow::reconcile::Replace),
     /// Restore a confirmed missing installation from the same vendor and major.
     Restore(workflow::reconcile::Target),
     /// Manage opt-in Windows Task Scheduler maintenance for this account.
@@ -112,6 +114,7 @@ impl Command {
             Self::Explain { .. } => "explain",
             Self::Release(_) => "release",
             Self::Uninstall(_) => "uninstall",
+            Self::Replace(_) => "replace",
             Self::Restore(_) => "restore",
             Self::Schedule { command } => command.name(),
             Self::History { .. } => "history",
@@ -194,6 +197,7 @@ fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
             | Command::Explain { .. }
             | Command::Release(_)
             | Command::Uninstall(_)
+            | Command::Replace(_)
             | Command::Restore(_)
             | Command::Default(_)
             | Command::Setup { .. }

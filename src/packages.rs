@@ -19,6 +19,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 mod explicit;
 mod maintenance;
+mod migration;
+mod successor;
 mod uninstall;
 pub use explicit::Explicit;
 pub use uninstall::Options as Uninstall;
@@ -59,6 +61,8 @@ struct Pending {
     prior: Option<String>,
     environment: OriginalEnvironment,
     observed_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    successor: Option<successor::Binding>,
 }
 
 #[derive(Default, Serialize)]
@@ -293,6 +297,9 @@ fn post_install(
     let view = store.read()?;
     let old = Records::decode(&view)?;
     let h = host::capture()?;
+    if let Some(binding) = &op.successor {
+        binding.verify(store, c, &old, &h, &op.offer)?;
+    }
     if view.revision != op.base {
         let s = old.observe(c, &h);
         if matches!(op.stage, Stage::Integrating)
@@ -302,6 +309,9 @@ fn post_install(
             && Some(&reg.product_code) == op.observed_code.as_ref()
             && op.offer.verifies(j)?
         {
+            if let Some(binding) = &op.successor {
+                binding.completed(store, c, &old, &h, &op.offer, &op.environment)?;
+            }
             let result = Change {
                 key: key(j),
                 previous_code: op.prior.clone(),
@@ -316,7 +326,10 @@ fn post_install(
     if !matches!(op.stage, Stage::Integrating) {
         integrations::restore_environment(&op.environment)?;
     }
-    let (next, result) = reconcile(c, &old, &h, &op.offer, op.prior.as_deref())?;
+    let (mut next, result) = reconcile(c, &old, &h, &op.offer, op.prior.as_deref())?;
+    if op.successor.is_some() {
+        next.machine.track.clone_from(&old.machine.track);
+    }
     platform::managed_home(&result.home)?;
     if op
         .observed_code
@@ -329,7 +342,14 @@ fn post_install(
     op.stage = Stage::Integrating;
     store::save(&journal(store), op)?;
     let scan = || -> Checked<Snapshot> { Ok(next.observe(c, &host::capture()?)) };
-    let fresh = scan()?;
+    let mut fresh = scan()?;
+    if op.successor.is_some() {
+        // Repair only this installation. Do not touch source links, global
+        // selection, feature enrollment, or unrelated vendor defaults.
+        for j in &mut fresh.jdks {
+            j.managed &= key(j) == op.offer.key;
+        }
+    }
     let (path, home) = integrations::environment()?;
     let proposal = repair::propose(
         c,
@@ -339,8 +359,24 @@ fn post_install(
         support,
         (&path, home.as_deref()),
     )?;
+    if op.successor.is_some()
+        && op.offer.key.vendor == "temurin"
+        && !proposal
+            .next
+            .machine
+            .links
+            .iter()
+            .any(|l| same_path(&l.target, &result.home))
+    {
+        return Err("A foreign successor alias appeared. Inspect it before recovery.".into());
+    }
     repair::execute(store, writer, &view, c, &proposal, support, scan)?;
-    let verified = Records::decode(&store.read()?)?.observe(c, &host::capture()?);
+    let published = Records::decode(&store.read()?)?;
+    let host = host::capture()?;
+    if let Some(binding) = &op.successor {
+        binding.completed(store, c, &published, &host, &op.offer, &op.environment)?;
+    }
+    let verified = published.observe(c, &host);
     if !target(&verified, &op.offer.key)?.is_some_and(|j| j.managed && j.alias_valid) {
         return Err("Post-install alias verification failed. Inspect ownership and repair.".into());
     }
@@ -349,7 +385,8 @@ fn post_install(
 }
 
 pub fn requires_machine_profile(store: &Store) -> Checked<bool> {
-    removal::requires_machine_profile(store)
+    Ok(removal::requires_machine_profile(store)?
+        || store::load::<Pending>(&journal(store))?.is_some_and(|op| op.successor.is_some()))
 }
 
 pub fn pending(store: &Store) -> Checked<bool> {
@@ -371,6 +408,15 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
         return Err("Package recovery requires the initiating account".into());
     }
     let h = host::capture()?;
+    let config;
+    let c = if let Some(binding) = &op.successor {
+        let records = Records::decode(&store.read()?)?;
+        config = binding.config(store, &records)?;
+        binding.verify(store, &config, &records, &h, &op.offer)?;
+        &config
+    } else {
+        c
+    };
     let scan = crate::inspect(c, &h);
     if incomplete(&scan) {
         return Err("Recovery requires a complete local inventory".into());
@@ -405,7 +451,11 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
         }
         _ => {}
     }
-    post_install(store, writer, c, &mut op, &Support::default()).map(|_| ())
+    post_install(store, writer, c, &mut op, &Support::default())?;
+    if let Some(binding) = op.successor {
+        return Err(binding.retry(&op.offer.key));
+    }
+    Ok(())
 }
 
 fn installation_alias(c: &Config, h: &Host, k: &Key) -> Checked<PathBuf> {
@@ -473,6 +523,7 @@ fn apply_one(
         prior,
         environment: integrations::capture_environment().map_err(hold)?,
         observed_code: None,
+        successor: None,
     };
     launch(store, writer, c, winget, op, support, authority.check)
 }

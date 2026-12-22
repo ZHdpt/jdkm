@@ -125,7 +125,8 @@ pub(super) fn scheduled(
 pub(crate) fn intercept(cli: &Cli, c: &Config, command: &Command) -> Option<ResultCode> {
     match command {
         Command::Release(d) => Some(direct(cli, c, &d.target, Some(d), None)),
-        Command::Uninstall(d) => Some(dispose(cli, c, d)),
+        Command::Uninstall(d) => Some(dispose(cli, c, Disposition::Uninstall(d))),
+        Command::Replace(d) => Some(dispose(cli, c, Disposition::Replace(d))),
         Command::Restore(t) => Some(direct(cli, c, t, None, None)),
         Command::Preview(preview::Request::Maintain { retire: false })
             if !cli.offline
@@ -142,13 +143,41 @@ pub(crate) fn intercept(cli: &Cli, c: &Config, command: &Command) -> Option<Resu
     }
 }
 
-fn dispose(cli: &Cli, c: &Config, d: &Decision) -> ResultCode {
+#[derive(Args, Clone)]
+pub struct Replace {
+    pub major: u32,
+    #[arg(long)]
+    pub from: String,
+    #[arg(long)]
+    pub to: String,
+    /// Approve only the affected vendor-specific TOML and saved default changes.
+    #[arg(long)]
+    pub sync_config: bool,
+}
+enum Disposition<'a> {
+    Uninstall(&'a Decision),
+    Replace(&'a Replace),
+}
+enum Reviewed {
+    Uninstall(packages::Uninstall),
+    Replace(Key, bool),
+}
+impl Disposition<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Uninstall(_) => "uninstall",
+            Self::Replace(_) => "replace",
+        }
+    }
+}
+
+fn dispose(cli: &Cli, c: &Config, choice: Disposition<'_>) -> ResultCode {
     if cli.config.is_some() || cli.apply && cli.offline {
         return Err(invalid(
             "Use the machine profile. Applying removal requires online verification.".into(),
         ));
     }
-    let op = "uninstall";
+    let op = choice.name();
     let ctx = Context {
         cli,
         profile: c.clone(),
@@ -162,11 +191,30 @@ fn dispose(cli: &Cli, c: &Config, d: &Decision) -> ResultCode {
     let before = crate::profile_bytes().map_err(blocked)?;
     let view = ctx.store.read().map_err(blocked)?;
     let r = Records::decode(&view).map_err(blocked)?;
-    let k = d.target.resolve(&r)?;
-    let o = packages::Uninstall {
-        requirement: d.requirement(cli, c, &r, &k)?,
-        clear_default: d.clear_default,
-        stop_track: d.stop_track,
+    let (k, opts) = match &choice {
+        Disposition::Uninstall(d) => {
+            let key = d.target.resolve(&r)?;
+            let o = packages::Uninstall {
+                requirement: d.requirement(cli, c, &r, &key)?,
+                clear_default: d.clear_default,
+                stop_track: d.stop_track,
+            };
+            (key, Reviewed::Uninstall(o))
+        }
+        Disposition::Replace(d) => {
+            let target = Target {
+                major: d.major,
+                vendor: Some(d.from.clone()),
+            };
+            let from = Key::new(d.major, &d.from);
+            let to = Key::new(d.major, &d.to);
+            from.id().map_err(invalid)?;
+            to.id().map_err(invalid)?;
+            if from == to {
+                return Err(invalid("Choose two distinct vendors".into()));
+            }
+            (target.resolve(&r)?, Reviewed::Replace(to, d.sync_config))
+        }
     };
     let lock = if cli.apply {
         Some(ctx.lock(&host::capture().map_err(blocked)?)?)
@@ -195,7 +243,10 @@ fn dispose(cli: &Cli, c: &Config, d: &Decision) -> ResultCode {
         key: &k,
         review: &review,
     };
-    let outcome = request.uninstall(&o);
+    let outcome = match opts {
+        Reviewed::Uninstall(options) => request.uninstall(&options),
+        Reviewed::Replace(to, sync) => request.replace(&to, sync),
+    };
     let report = ctx.finish(
         lock.as_ref(),
         op,
@@ -253,12 +304,23 @@ fn maintenance(cli: &Cli, c: &Config) -> Result<Option<ResultCode>, Failure> {
         clear_default: false,
     };
     let choice = ask(&format!(
-        "Missing managed {} {}. [R]estore, [L]eave management, [S]kip (default)",
+        "Missing managed {} {}. [R]estore, [L]eave management, [M]igrate vendor, [S]kip (default)",
         k.vendor, k.major
     ))?;
     match choice.as_str() {
         "r" => Ok(Some(direct(cli, c, &d.target, None, Some(&view)))),
         "l" => Ok(Some(direct(cli, c, &d.target, Some(&d), Some(&view)))),
+        "m" => {
+            let to = if k.vendor == "oracle" {
+                "temurin"
+            } else {
+                "oracle"
+            };
+            Err(blocked(format!(
+                "Replacement requires a verified source. Review restore {} --vendor {} first, then replace {} --from {} --to {to}. Alternatively release the absent product and review a new install. No changes made.",
+                k.major, k.vendor, k.major, k.vendor
+            )))
+        }
         _ => Err(blocked("Left pending. No maintenance applied.".into())),
     }
 }

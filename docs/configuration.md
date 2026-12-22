@@ -1,6 +1,8 @@
 # Configuring zhdpt jdkm
 
-**1.0.0-rc.2 · TOML schema 1** · [What happens after an uninstall](#if-i-uninstall-a-jdk-in-windows) · [Every setting](#schema-1-reference) · [Design proposal](#accepted-changes-beyond-rc2)
+**RC2 baseline · TOML schema 1** · [What happens after an uninstall](#if-i-uninstall-a-jdk-in-windows) · [Every setting](#schema-1-reference) · [RC3 changes](#accepted-changes-beyond-rc2)
+
+**Using RC3?** See the [current command guide](../README.md#profile-and-ownership) for configuration commands, release, restoration, explicit uninstall and vendor migration. RC3 retains the RC2 settings below and adds `reconciliation.missing`. See `docs/configuration-reference.toml` for the full annotated schema.
 
 ## Start with what you want
 
@@ -242,7 +244,13 @@ Editing TOML never creates, upgrades or removes a scheduled task. Enrollment bin
 
 ## Accepted changes beyond RC2
 
-**[D7–D11](design.md#managed-jdk-lifecycle) accepted.** The choices below describe the target experience. RC2 cannot perform these recovery or replacement actions. The first priority is making the preview agree with the checks before a write.
+**[D7–D11](design.md#managed-jdk-lifecycle) in RC3.** The examples below illustrate the decisions behind the [lifecycle commands](../README.md#profile-and-ownership). Check the [roadmap](roadmap.md#lifecycle-delivery) for implementation and live qualification.
+
+| Schema 1 addition | Default | Behavior |
+| --- | --- | --- |
+| `reconciliation.missing` | `"prompt"` | Interactive online maintenance offers a choice on confirmed absence. `"defer"` reports the hold. `"restore"` allows approved maintenance to restore one missing required product per run. A scheduled restore requires matching `maintain` or `full` enrollment. No mode automatically releases or replaces a JDK. |
+
+In RC3 both `retention.protected_majors` and `retention.pinned_majors` also block explicit uninstall and replacement. A pin prevents restoration. Changing the profile requires renewed schedule enrollment.
 
 ### What should I see when something disappears?
 
@@ -282,6 +290,6 @@ If a project explicitly requires `Oracle Corporation`, selecting Temurin can bre
 
 ### What should the configuration screen explain?
 
-A future read-only CLI view should show the **effective value and its source** for each setting, with credentials and proxy details redacted. For each major, explain why it is installed, what keeps it managed, the selected vendor, what would happen if it disappeared, the next permitted action and the blocking dependency, if any. Show the actual schedule grant separately from its configured maximum.
+Use `jdkm config show` for effective settings and origins with proxy details redacted. Use `jdkm explain 21` to inspect management, vendor choice, defaults, toolchains and blockers. `jdkm schedule status` reports the actual enrollment separately from the configured limit.
 
 Keep schema 1 sparse. Ordinary users should only need to choose desired majors, vendor preferences, a default, patch policy and whether to schedule. Keep platform constants and advanced XML controls in the reference. Flag accepted settings that do nothing. If unattended restoration is added later, require a specific opt-in for declared requirements. Existing approval to patch or retire should never silently gain restore authority.

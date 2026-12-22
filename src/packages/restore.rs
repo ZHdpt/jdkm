@@ -293,6 +293,7 @@ pub fn restore(
         prior: Some(old.code.clone()),
         environment: env.clone(),
         observed_code: None,
+        successor: None,
     };
     match launch(
         store,
