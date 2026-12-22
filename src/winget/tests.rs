@@ -82,6 +82,11 @@ fn redirected_rows_match_one_exact_product_in_both_locales() {
 fn installed_temurin_msi_and_catalog_may_encode_the_same_build_differently() {
     let table = "名称 ID 版本\n-----\nEclipse Temurin JDK with Hotspot 17.0.21.1+2 (x64) EclipseAdoptium.Temurin.17.JDK 17.0.21.10002";
     assert!(correlate(table, ZH_ID, 17, "17.0.21.10002", "17.0.21.102").is_ok());
+    // A numerically smaller manifest revision needs independent evidence
+    // that WinGet recognizes the package as an upgrade.
+    assert!(correlate(table, ZH_ID, 17, "17.0.21.10002", "17.0.21.103").is_err());
+    let available = format!("{} 17.0.21.103", table.replace("ID 版本", "ID 版本 可用"));
+    assert!(correlate(&available, ZH_ID, 17, "17.0.21.10002", "17.0.21.103").is_ok());
     assert!(correlate(table, ZH_ID, 17, "17.0.21.102", "17.0.21.102").is_err());
     assert!(
         correlate(
@@ -138,7 +143,53 @@ fn legacy_oracle_rows_are_valid_only_in_known_history() {
         latest(&format!("{table}\n17.0.12.0"), id, 17).unwrap(),
         "17.0.12.0"
     );
-    assert!(latest(&format!("{table}\n17.0.12.0\n17.0.8"), id, 17).is_err());
+    assert_eq!(
+        latest(&format!("{table}\n17.0.12.0\n17.0.8"), id, 17).unwrap(),
+        "17.0.12.0"
+    );
+    for row in [
+        "17.0.13",
+        "17.0.7.0",
+        "17.0.08",
+        "17.1.2",
+        "17.0.8 ea",
+        "17.0.-8",
+    ] {
+        assert!(
+            latest(&format!("{table}\n17.0.12.0\n{row}"), id, 17).is_err(),
+            "{row}"
+        );
+    }
+    assert!(latest(&format!("{EN_VERSIONS}\n27.0.0"), EN_ID, 27).is_err());
+}
+
+#[test]
+fn stable_client_versions_still_require_successful_capability_checks() {
+    let probe = |version: &'static str, flags: &'static str| {
+        Winget::check(
+            &Network::default(),
+            Box::new(move |args| match args {
+                ["--version"] => Ok(version.into()),
+                [.., "--help"] => Ok(flags.into()),
+                _ => panic!("unexpected network call"),
+            }),
+        )
+    };
+    for valid in ["v1.30.320", "v2.0.0", "\u{feff}v12.2.1\r\n"] {
+        assert!(probe(valid, HELP).is_ok());
+        assert!(probe(valid, "--id").is_err());
+    }
+    for bad in [
+        "v0.9.0",
+        "v2.3",
+        "v2.1.0-beta",
+        "v2.3.0.1",
+        "v01.2.3",
+        "v2.1.+3",
+        "v2.3.4\nwarning",
+    ] {
+        assert!(probe(bad, HELP).is_err(), "{bad}");
+    }
 }
 
 #[test]

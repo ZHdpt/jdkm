@@ -41,12 +41,14 @@ fn advance(
         None if support.ended.contains_key(prior) => false,
         _ => return Err("Cannot establish the predecessor lifecycle".into()),
     };
+    // A later feed disagreement must not turn an enrolled LTS into a
+    // retirement candidate, including future majors with no local LTS suffix.
+    let lts = lts || machine.retained_lts.contains(prior) || crate::policy::designated_lts(j);
     retention::record(&mut machine.transitions, j, successor, lts, at)?;
-    if (lts || crate::policy::designated_lts(j)) && !machine.retained_lts.contains(prior) {
-        machine.retained_lts.push(prior.clone());
-        machine.retained_lts.sort();
+    if lts {
+        machine.retain_lts(prior);
     }
-    machine.track = Some(next.clone());
+    machine.enroll(next, support.lines[next]);
     Ok(())
 }
 
@@ -179,8 +181,18 @@ impl Run<'_> {
                     && self.support.lines.contains_key(&key(j))
             });
             if let (Some(j), None) = (candidates.next(), candidates.next()) {
-                m.track = Some(key(j))
+                let seed = key(j);
+                m.enroll(&seed, self.catalog.get(&seed, now())?.lts);
             }
+        } else if self.c.policy.feature_major.is_some()
+            && let Some(active) = &m.track
+            && !m.retained_lts.contains(active)
+            && self.catalog.get(active, now()).is_ok_and(|e| e.lts)
+        {
+            // Backfill ownership from versions which retained an LTS only
+            // when moving on to its successor.
+            let verified = installed(&s, active)?;
+            m.retain_lts(&key(verified));
         }
         if self.c.policy.feature_major.is_some() {
             refresh_successors(m, &s, self.support, now())?;
@@ -250,6 +262,21 @@ mod tests {
         assert_eq!(m.transitions[0].deadline(&c), Ok(300 + 7 * 86400));
     }
     #[test]
+    fn retained_designation_survives_a_later_conflicting_end_of_support() {
+        let (_, s) = crate::retention::tests::sample(&[29, 30]);
+        let prior = key(&s.jdks[0]);
+        let next = key(&s.jdks[1]);
+        let mut support = Support::default();
+        support.ended.insert(prior.clone(), 100);
+        support.lines.insert(next.clone(), false);
+        let mut m = Machine::default();
+        m.enroll(&prior, true);
+        advance(&mut m, &s, &support, &prior, &next, 200).unwrap();
+        assert_eq!(m.retained_lts, [prior]);
+        assert!(m.transitions.is_empty());
+    }
+
+    #[test]
     fn verified_movement_retains_lts_and_only_starts_a_non_lts_timer_once() {
         let (c, mut s) = crate::retention::tests::sample(&[24, 25, 26, 27]);
         let keys: Vec<_> = s.jdks.iter().map(key).collect();
@@ -264,6 +291,8 @@ mod tests {
         assert!(m.transitions.is_empty());
         s.jdks[1].alias_valid = true;
         advance(&mut m, &s, &support, &keys[0], &keys[1], 200).unwrap();
+        assert_eq!(m.track.as_ref(), Some(&keys[1]));
+        assert_eq!(m.retained_lts, [keys[1].clone()]);
         confirm_windows(&mut m, &support, 200).unwrap();
         let deadline = m.transitions[0].deadline(&c).unwrap();
         advance(&mut m, &s, &support, &keys[1], &keys[2], 300).unwrap();

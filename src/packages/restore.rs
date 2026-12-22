@@ -241,6 +241,7 @@ pub fn restore(
     keys.insert(k.clone());
     let catalog = Catalog::query(c, &s.jdks, keys, &Default::default(), now());
     let offer = catalog.get(k, now())?;
+    require_install_offer(offer)?;
     offer_allowed(&old, offer)?;
     let client = Winget::probe(&c.network)?;
     client.ensure_unpinned(k)?;

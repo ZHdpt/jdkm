@@ -1,7 +1,7 @@
 //! One mutation per approved operation. The caller owns the writer lock,
 //! lifecycle and retention decisions, journal, and post-install rescan.
 use super::{Outcome, Winget, supports};
-use crate::catalog::{Evidence, package_version};
+use crate::catalog::{Evidence, package_rank, package_version};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
@@ -68,7 +68,9 @@ impl Winget {
         if e.key.id()? != e.id || !matches!(e.installer_type.as_str(), "wix" | "msi") {
             return Err("Unsupported installer or package ID".into());
         }
-        let next = package_version(&e.available, e.key.major).ok_or("Invalid package version")?;
+        let rank = |s: &str| package_rank(&e.key.vendor, package_version(s, e.key.major)?);
+        let next = rank(&e.available).ok_or("Invalid package version")?;
+        unpinned(e.pinned)?;
         if matches!(operation, Install(_)) {
             if e.installed.is_some() {
                 return Err("Installation requires an absent product".into());
@@ -78,12 +80,11 @@ impl Winget {
             let current = e
                 .installed
                 .as_deref()
-                .and_then(|value| package_version(value, e.key.major))
+                .and_then(rank)
                 .ok_or("Upgrade requires an exact installed version")?;
             if current >= next {
                 return Err("Only a newer same-major version may be applied".into());
             }
-            unpinned(e.pinned)?;
         }
         args.extend([
             "--id",
@@ -104,9 +105,7 @@ impl Winget {
             }
         }
         let fresh = self.lookup(&e.id, e.key.major, e.installed.as_deref())?;
-        if matches!(operation, Upgrade(_)) {
-            unpinned(fresh.pinned)?;
-        }
+        unpinned(fresh.pinned)?;
         if fresh.version != e.available
             || fresh.url != e.url
             || fresh.installer_type != e.installer_type

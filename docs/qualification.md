@@ -6,7 +6,7 @@ The [RC1 field run](field-test.md) established the Oracle 25 and Temurin 17 base
 
 ## Qualified products
 
-Both rows require **Windows 11 native x64 client build 26100.10270, WinGet 1.30.320, source `winget` and machine scope**. JDKM checks this combination at runtime. A different product code, installed version, OS revision, client or missing capability leaves the product installed. The table grants no authority to start a removal. See [retention and recovery](m5.md#qualified-retirement-in-rc2).
+Both rows require **Windows 11 native x64 client build 26100.10270, WinGet 1.30.320, source `winget` and machine scope**. RC2 checked this combination at runtime. [D12](design.md#native-msi-removal) supersedes that restriction. A different product code, installed version, OS revision, client or missing capability leaves the product installed. The table grants no authority to start a removal. See [retention and recovery](m5.md#retirement-checks).
 
 | Exact WinGet ID | Installed MSI version | Machine product code | Verified successor |
 | --- | --- | --- | --- |

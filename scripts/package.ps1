@@ -81,6 +81,13 @@ try {
     $metadata = $json | ConvertFrom-Json
     $project = $metadata.packages | Where-Object id -eq $metadata.resolve.root
     $version = $project.version
+    $notes = "docs/releases/v$version.md"
+    foreach ($required in @('LICENSE', $notes)) {
+        if (!(Test-Path -LiteralPath $required -PathType Leaf) -or
+            [string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $required -Raw))) {
+            throw "Missing or empty release file $required"
+        }
+    }
     $stem = "$($project.name)-$version-windows-x64"
     $release = Join-Path $root 'target/release/jdkm.exe'
     $build = cargo build --release --locked --offline --bin jdkm --target-dir target --message-format=json-render-diagnostics |
@@ -110,6 +117,8 @@ try {
             'jdkm.exe' = $release
             'config.example.toml' = $config
             'docs/m6.md' = $guide
+            $notes = Join-Path $root $notes
+            'LICENSE' = Join-Path $root 'LICENSE'
             'README.md' = Join-Path $root 'README.md'
             'glossary.md' = Join-Path $root 'glossary.md'
             'AGENTS.md' = Join-Path $root 'AGENTS.md'
@@ -120,6 +129,8 @@ try {
         }
         $lines = @(
             "# $($project.name) $version dependencies"
+            ''
+            "The [project license](LICENSE) is $($project.license). See each dependency's license texts below."
             ''
             "Cargo.lock packages for $triple, including build and test dependencies."
             ''

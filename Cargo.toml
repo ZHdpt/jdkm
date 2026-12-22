@@ -1,6 +1,7 @@
 [package]
 name = "zhdpt-jdkm"
-version = "1.0.0-rc.4"
+version = "1.0.0"
+license = "MIT"
 edition = "2024"
 rust-version = "1.88"
 description = "Windows JDK inventory, adoption, environment repair and Maven toolchains"

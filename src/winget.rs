@@ -1,7 +1,7 @@
 //! Exact WinGet queries and single-product changes. All text interpretation
 //! and process invocations stay in this adapter.
 use crate::{
-    catalog::{Key, matches_package, package_version},
+    catalog::{Key, matches_package, package_rank, package_version},
     config::Network,
     discovery::java_version,
 };
@@ -18,7 +18,7 @@ pub struct Offer {
     pub installer_type: String,
     pub url: String,
     pub sha256: String,
-    /// None when no installed product was supplied or a pin cannot be ruled out.
+    /// None when a pin cannot be ruled out, including on an absent package.
     pub pinned: Option<bool>,
 }
 
@@ -96,14 +96,17 @@ impl Winget {
     #[cfg(any(windows, test))]
     fn capabilities(network: &Network, run: Runner, commands: &[&[&str]]) -> Result<Self, String> {
         let version = run(&["--version"])?;
-        let v = version
-            .trim()
-            .trim_start_matches('\u{feff}')
-            .strip_prefix('v')
-            .unwrap_or("");
-        if !v.starts_with("1.")
+        let version = version.trim().trim_start_matches('\u{feff}');
+        let v = version.strip_prefix('v').unwrap_or("");
+        // Accept stable releases by capability. Reject preview suffixes,
+        // ambiguous components and unrelated data in the version response.
+        if v.starts_with("0.")
             || v.split('.').count() != 3
-            || !v.split('.').all(|s| s.parse::<u32>().is_ok())
+            || !v.split('.').all(|s| {
+                (s.len() == 1 || !s.starts_with('0'))
+                    && s.bytes().all(|b| b.is_ascii_digit())
+                    && s.parse::<u32>().is_ok()
+            })
         {
             return Err("Unsupported WinGet client version".into());
         }
@@ -222,15 +225,15 @@ impl Winget {
         if let Some(expected) = installed {
             let list = self.query(&["list"], id, &["--scope", "machine"])?;
             correlate(&list, id, major, expected, version)?;
-            if self.pins_supported {
-                // An unavailable or unrecognized pin report cannot authorize a patch.
-                // Do not hide a denied explicit route behind an unknown pin status.
-                offer.pinned = match self.query(&["pin", "list"], id, &[]) {
-                    Ok(text) => pins(&text, id),
-                    Err(reason) if self.network.mode != "system" => return Err(reason),
-                    Err(_) => None,
-                };
-            }
+        }
+        if self.pins_supported {
+            // A previously pinned package can be absent. Unknown status may
+            // inform a search but never authorizes installation or upgrade.
+            offer.pinned = match self.query(&["pin", "list"], id, &[]) {
+                Ok(text) => pins(&text, id),
+                Err(reason) if self.network.mode != "system" => return Err(reason),
+                Err(_) => None,
+            };
         }
         Ok(offer)
     }
@@ -325,18 +328,23 @@ fn latest<'a>(text: &'a str, id: &str, major: u32) -> Result<&'a str, String> {
     {
         return Err("Unrecognized or incomplete WinGet version table".into());
     }
+    let vendor = family(id, major)
+        .ok_or("Unsupported WinGet package family")?
+        .vendor;
     let mut seen = std::collections::BTreeMap::new();
     for row in rows {
-        // These older Oracle 17 rows coexist with the current four-field MSI
-        // versions. Allow them for ordering only. Never pin a partial version.
-        let n = match (id, major, row) {
-            ("Oracle.JDK.17", 17, "17.0.5" | "17.0.6" | "17.0.7") => {
+        // A canonical Oracle 17.0.N historical row can only participate in
+        // ordering. The final winner must still be a complete MSI version.
+        let n = package_version(row, major)
+            .or_else(|| {
+                if id != "Oracle.JDK.17" || major != 17 || !row.starts_with("17.0.") {
+                    return None;
+                }
                 package_version(&format!("{row}.0"), major)
-            }
-            _ => package_version(row, major),
-        }
-        .ok_or("Invalid WinGet package version or channel")?;
-        if seen.insert(n, row).is_some() {
+            })
+            .ok_or("Invalid WinGet package version or channel")?;
+        let rank = package_rank(vendor, n).ok_or("Unsupported package revision")?;
+        if seen.insert(rank, row).is_some() {
             return Err("Ambiguous WinGet package version".into());
         }
     }
@@ -474,6 +482,16 @@ fn correlate(
     }
     if available && fields.next() != Some(offered) {
         return Err("WinGet list and show disagree about the available version".into());
+    }
+    // A longer MSI encoding can look numerically newer than the manifest.
+    // Require WinGet itself to corroborate the exact proposed upgrade too.
+    let next = package_version(offered, major).ok_or("Unknown offered package version")?;
+    if !available
+        && next < version
+        && package_rank(family.vendor, next).ok_or("Unknown offered revision")?
+            > package_rank(family.vendor, version).ok_or("Unknown installed revision")?
+    {
+        return Err("WinGet did not confirm this cross-encoding upgrade".into());
     }
     if fields.next().is_some() || rows.next().is_some() {
         return Err("Ambiguous or incomplete WinGet installed product output".into());

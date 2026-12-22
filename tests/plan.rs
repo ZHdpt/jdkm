@@ -324,6 +324,38 @@ fn policy_pins_and_winget_pins_hold_only_affected_products() {
 }
 
 #[test]
+fn temurin_msi_and_manifest_order_requires_matching_runtime_builds() {
+    let mut case = Case::new(true);
+    let target = Key::new(17, "temurin");
+    let j = case
+        .snapshot
+        .jdks
+        .iter_mut()
+        .find(|j| j.major == 17)
+        .unwrap();
+    let e = case.catalog.entries.get_mut(&target).unwrap();
+    j.registration.as_mut().unwrap().version = "17.0.21.10002".into();
+    j.runtime_version = Some("17.0.21.1+2".into());
+    e.installed = Some("17.0.21.10002".into());
+    assert_eq!(e.patch_for(j), Ok(false));
+    e.available = "17.0.21.103".into();
+    assert!(
+        e.patch_for(j).is_err(),
+        "installer runtime still identifies +2"
+    );
+    e.runtime = "17.0.21.1+3".into();
+    assert_eq!(e.patch_for(j), Ok(true));
+    j.runtime_version = Some("17.0.21.1+4".into());
+    assert!(
+        e.patch_for(j).is_err(),
+        "MSI does not corroborate the installed build"
+    );
+    j.registration.as_mut().unwrap().version = "17.0.21.10004".into();
+    e.installed = Some("17.0.21.10004".into());
+    assert!(e.patch_for(j).unwrap_err().contains("Downgrade"));
+}
+
+#[test]
 fn stale_or_conflicting_evidence_cannot_authorize_an_upgrade() {
     let mut case = Case::new(true);
     assert_eq!(

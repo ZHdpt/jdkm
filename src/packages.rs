@@ -209,6 +209,19 @@ pub(crate) fn references(
     Ok(())
 }
 
+/// A fresh install needs explicit pin evidence. Older completed launches
+/// can lack it, so recovery verifies the product without calling this gate.
+fn require_install_offer(offer: &Evidence) -> Checked<()> {
+    if offer.installed.is_some() {
+        return Err("Unexpected target registration. Refresh the inventory.".into());
+    }
+    match offer.pinned {
+        Some(false) => Ok(()),
+        Some(true) => Err(format!("{} is pinned in WinGet", offer.id)),
+        None => Err(format!("WinGet pin status is unknown for {}", offer.id)),
+    }
+}
+
 fn precondition(
     c: &Config,
     records: &Records,
@@ -222,6 +235,7 @@ fn precondition(
     let current = target(s, &e.key)?;
     match (&e.installed, current) {
         (None, None) => {
+            require_install_offer(e)?;
             if c.distribution.uniqueness == crate::config::Uniqueness::Major
                 && s.jdks.iter().any(|j| j.major == e.key.major)
             {
@@ -290,12 +304,29 @@ fn reconcile(
             .or(c.policy.feature_vendor.as_ref())
             .is_none_or(|v| v == &j.vendor)
     {
-        next.machine.track = Some(key(j));
+        next.machine.enroll(&e.key, e.lts);
     }
     if incomplete(&next.observe(c, h)) {
         return Err("An unrelated installation changed during setup".into());
     }
     Ok((next, change))
+}
+
+/// Only an upgrade had a live previous home. A restore also has an old
+/// product code, but its missing directory cannot justify registry changes.
+fn previous_home<'a>(op: &Pending, old: &'a Records) -> Checked<Option<&'a std::path::Path>> {
+    let Some(installed) = &op.offer.installed else {
+        return Ok(None);
+    };
+    let recorded = old
+        .machine
+        .packages
+        .iter()
+        .find(|p| {
+            p.key == op.offer.key && Some(&p.code) == op.prior.as_ref() && &p.version == installed
+        })
+        .ok_or("Cannot verify the original home for installer recovery")?;
+    Ok(Some(&recorded.home))
 }
 
 fn post_install(
@@ -334,12 +365,12 @@ fn post_install(
         }
         return Err("Ownership revision changed while a package operation was pending".into());
     }
-    if !matches!(op.stage, Stage::Integrating) {
-        integrations::restore_environment(&op.environment)?;
-    }
     let (mut next, result) = reconcile(c, &old, &h, &op.offer, op.prior.as_deref())?;
     if op.successor.is_some() {
         next.machine.track.clone_from(&old.machine.track);
+        next.machine
+            .retained_lts
+            .clone_from(&old.machine.retained_lts);
     }
     platform::managed_home(&result.home)?;
     if op
@@ -348,6 +379,14 @@ fn post_install(
         .is_some_and(|code| code != &result.product_code)
     {
         return Err("Newly installed product changed during recovery".into());
+    }
+    if !matches!(op.stage, Stage::Integrating) {
+        integrations::restore_environment(
+            &op.environment,
+            &op.offer.key,
+            previous_home(op, &old)?,
+            Some(&result.home),
+        )?;
     }
     op.observed_code = Some(result.product_code.clone());
     op.stage = Stage::Integrating;
@@ -440,14 +479,20 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
             "No final WinGet outcome recorded. Inspect installer activity and products before manual reconciliation. No action replayed.".into()
         ),
         Stage::Rejected => {
-            let registration = target(&scan, &op.offer.key)?.and_then(|j| j.registration.as_ref());
+            let view = store.read()?;
+            if view.revision != op.base {
+                return Err("Ownership changed during failed installer recovery".into());
+            }
+            let r = Records::decode(&view)?;
+            let observed = r.observe(c, &h);
+            let prior_home = previous_home(&op, &r)?;
+            let current = target(&observed, &op.offer.key)?;
+            let registration = current.and_then(|j| j.registration.as_ref());
             if let (Some(prior), None) = (&op.prior, &op.offer.installed) {
                 // A restore starts from an absent product with a retained
                 // ownership binding. A rejected attempt must leave it absent.
-                let view = store.read()?;
-                let r = Records::decode(&view)?;
-                if view.revision != op.base || registration.is_some()
-                    || !r.missing(c, &h, &r.observe(c, &h)).iter().any(|p| p.key == op.offer.key && p.code == *prior) {
+                if registration.is_some()
+                    || !r.missing(c, &h, &observed).iter().any(|p| p.key == op.offer.key && p.code == *prior) {
                     return Err("Failed restoration changed product evidence. Inspect the installation before repair.".into());
                 }
             } else if op.prior.as_deref() != registration.map(|p| p.product_code.as_str())
@@ -457,7 +502,13 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
                     "Failed installer changed product identity. Manual reconciliation required.".into()
                 );
             }
-            integrations::restore_environment(&op.environment)?;
+            if let Some(home) = prior_home {
+                if !current.is_some_and(|j| j.managed && same_path(&j.home, home)) {
+                    return Err("Failed installer changed the original managed home".into());
+                }
+                platform::managed_home(home)?;
+            }
+            integrations::restore_environment(&op.environment, &op.offer.key, prior_home, None)?;
             return clear(store);
         }
         _ => {}
@@ -654,7 +705,15 @@ pub fn apply_with_save(
     }
     let maintain = matches!(intent, Intent::Maintain);
     let saved = save
-        .map(|before| crate::requirement::Change::prepare(intent, &s, &result.plan.actions, before))
+        .map(|before| {
+            crate::requirement::Change::with_offers(
+                intent,
+                &s,
+                &result.plan.actions,
+                &result.plan.offers,
+                before,
+            )
+        })
         .transpose()?;
     let successor = result.plan.successor.clone();
     let support = Support::from_catalog(&catalog, now());

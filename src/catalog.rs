@@ -49,6 +49,21 @@ pub fn package_version(value: &str, major: u32) -> Option<[u32; 4]> {
     (parts.next().is_none() && numbers[0] == major && major >= 8).then_some(numbers)
 }
 
+/// Numeric comparison only. A Temurin MSI can encode the same patch and
+/// build with two extra decimal places. Do not pass the resulting sort key
+/// to WinGet or use it as evidence of a runtime version.
+pub(crate) fn package_rank(vendor: &str, mut version: [u32; 4]) -> Option<[u32; 4]> {
+    if vendor == "temurin" && version[3] >= 10_000 {
+        let patch = version[3] / 10_000;
+        let build = version[3] % 10_000;
+        if patch >= 100 || build >= 100 {
+            return None;
+        }
+        version[3] = patch * 100 + build;
+    }
+    Some(version)
+}
+
 fn compare(a: JavaVersion, b: JavaVersion) -> Ordering {
     a.release
         .cmp(&b.release)
@@ -294,10 +309,11 @@ impl Evidence {
             return Err("Installed package revision and runtime build cannot be verified".into());
         }
         let remote = java_version(&self.runtime)?;
-        if before != after && self.verifies(j)? {
-            // Different encodings of the same verified build need no work.
-            return Ok(false);
+        if !matches_package(&j.vendor, remote, after) {
+            return Err("Offered package revision and runtime build cannot be verified".into());
         }
+        let before = package_rank(&j.vendor, before).ok_or("Unknown installed revision")?;
+        let after = package_rank(&j.vendor, after).ok_or("Unknown offered revision")?;
         match (after.cmp(&before), compare(remote, local)) {
             (Ordering::Less, _) | (_, Ordering::Less) => Err("Downgrade blocked".into()),
             (Ordering::Equal, Ordering::Equal) => Ok(false),

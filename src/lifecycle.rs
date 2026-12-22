@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod roadmap;
+
 const ORACLE: &str = "https://java.oraclecloud.com/javaVersions?isSupportedVersion=true";
 const ADOPTIUM: &str = "https://api.adoptium.net/v3/info/available_releases";
 
@@ -39,7 +41,10 @@ impl Feed {
     pub fn fetch(vendor: &str, network: &Network, now: u64) -> Result<Self, String> {
         let index = match vendor {
             "oracle" => Index::Oracle(oracle_index(get_json(ORACLE, network)?)?),
-            "temurin" => Index::Temurin(adoptium_index(get_json(ADOPTIUM, network)?)?),
+            "temurin" => Index::Temurin(adoptium_index(
+                get_json(ADOPTIUM, network)?,
+                &crate::transport::temurin_roadmap(network)?,
+            )?),
             _ => return Err("Unknown lifecycle provider".into()),
         };
         Ok(Self {
@@ -165,14 +170,14 @@ impl Feed {
                 oracle_line(version, major, self.now, expiry, data, url).map(Status::Supported)
             }
             Index::Temurin(info) => {
-                let Support::Maintained { lts } = info.reviewed(major, self.now)? else {
+                let Support::Maintained { lts, review_by } = info.reviewed(major, self.now)? else {
                     return Ok(Status::Ended(self.now));
                 };
                 let url = format!(
                     "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse"
                 );
                 let data = read(&url)?;
-                temurin_line(major, lts, self.now, data, url).map(Status::Supported)
+                temurin_line(major, lts, self.now, review_by, data, url).map(Status::Supported)
             }
         }
     }
@@ -284,10 +289,12 @@ struct Adoptium {
     available_lts_releases: BTreeSet<u32>,
     most_recent_lts: u32,
     most_recent_feature_release: u32,
+    #[serde(skip)]
+    windows: BTreeMap<u32, roadmap::Window>,
 }
 
-fn adoptium_index(data: Value) -> Result<Adoptium, String> {
-    let info: Adoptium =
+fn adoptium_index(data: Value, table: &str) -> Result<Adoptium, String> {
+    let mut info: Adoptium =
         serde_json::from_value(data).map_err(|_| "Invalid Adoptium release index")?;
     if info.available_releases.last() != Some(&info.most_recent_feature_release)
         || info.available_lts_releases.last() != Some(&info.most_recent_lts)
@@ -297,48 +304,44 @@ fn adoptium_index(data: Value) -> Result<Adoptium, String> {
     {
         return Err("Contradictory Adoptium GA and LTS information".into());
     }
+    info.windows = roadmap::parse(table)?;
     Ok(info)
 }
 
-// Reviewed https://adoptium.net/support/ on 2026-12-20. Recheck before
-// March 2027's feature transition. Only explicit EOSL rows are negative.
-// The minimum LTS support dates all extend beyond this review window.
-const REVIEWED: u64 = 1_797_724_800; // 2026-12-20T00:00:00Z
-const REVIEW_BY: u64 = 1_803_859_200; // 2027-03-01T00:00:00Z
-
 enum Support {
-    Maintained { lts: bool },
+    Maintained { lts: bool, review_by: u64 },
     Eol,
 }
 
 impl Adoptium {
     fn reviewed(&self, major: u32, now: u64) -> Result<Support, String> {
-        if !(REVIEWED..REVIEW_BY).contains(&now) {
-            return Err("Temurin support review expired or clock predates review".into());
-        }
-        let lts = match major {
-            8 | 11 | 17 | 21 | 25 => true,
-            27 if self.most_recent_feature_release == 27 => false,
-            16 | 18..=20 | 22..=24 | 26
-                if major < self.most_recent_feature_release
-                    && self.available_releases.contains(&major)
-                    && !self.available_lts_releases.contains(&major) =>
-            {
-                return Ok(Support::Eol);
-            }
-            _ => {
-                return Err(
-                    "Unknown or superseded Temurin line. Review the Adoptium support roadmap."
-                        .into(),
-                );
-            }
-        };
+        let window = self
+            .windows
+            .get(&major)
+            .ok_or("Unknown Temurin support window")?;
         if !self.available_releases.contains(&major)
-            || self.available_lts_releases.contains(&major) != lts
+            || self.available_lts_releases.contains(&major) != window.lts
+            || (!window.lts && crate::policy::known_lts(major))
+            || now < window.first
         {
             return Err("Adoptium GA or LTS evidence is incomplete or contradictory".into());
         }
-        Ok(Support::Maintained { lts })
+        let superseded = major < self.most_recent_feature_release;
+        if window.ended && !window.lts && superseded && now >= window.end {
+            return Ok(Support::Eol);
+        }
+        if !window.lts && superseded {
+            return Err("A newer Temurin major supersedes this non-LTS line".into());
+        }
+        // Dates have month precision. Stop relying on the promise at the
+        // start of its last month. Expiry alone never authorizes retirement.
+        if window.ended || now >= window.end {
+            return Err("The Temurin roadmap does not establish active support".into());
+        }
+        Ok(Support::Maintained {
+            lts: window.lts,
+            review_by: window.end,
+        })
     }
 }
 
@@ -370,6 +373,7 @@ fn temurin_line(
     major: u32,
     lts: bool,
     now: u64,
+    review_by: u64,
     data: Value,
     source: String,
 ) -> Result<Line, String> {
@@ -415,7 +419,7 @@ fn temurin_line(
         lts,
         latest: latest.into(),
         source,
-        review_by: Some(REVIEW_BY),
+        review_by: Some(review_by),
         license: None,
     })
 }
@@ -468,6 +472,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const REVIEWED: u64 = 1_797_724_800;
+    const REVIEW_BY: u64 = 1_803_859_200;
+    const TABLE: &str = include_str!("../tests/fixtures/lifecycle/support.adoc");
+
     // Reduced vendor responses. Omit URLs, shell commands and unrelated artifacts.
     fn oracle() -> (Feed, Value) {
         let mut data: Value =
@@ -486,7 +494,7 @@ mod tests {
     fn temurin() -> (Feed, Value) {
         let mut data: Value =
             serde_json::from_str(include_str!("../tests/fixtures/lifecycle/temurin.json")).unwrap();
-        let index = Index::Temurin(adoptium_index(data["index"].take()).unwrap());
+        let index = Index::Temurin(adoptium_index(data["index"].take(), TABLE).unwrap());
         (
             Feed {
                 index,
@@ -593,10 +601,8 @@ mod tests {
         assert_eq!(feed.confirmed_eol(25), Ok(None));
         assert_eq!(feed.confirmed_eol(27), Ok(None));
         assert!(feed.confirmed_eol(28).is_err());
-        for now in [REVIEWED - 1, REVIEW_BY] {
-            feed.now = now;
-            assert!(feed.confirmed_eol(26).is_err());
-        }
+        feed.now = utc("2026-08-01T00:00:00Z").unwrap();
+        assert!(feed.confirmed_eol(26).is_err());
         feed.now = REVIEWED;
         let Index::Temurin(info) = &mut feed.index else {
             unreachable!()
@@ -615,15 +621,47 @@ mod tests {
         assert_eq!(legacy.latest, "1.8.0_514-b01");
         let modern = feed.resolve(21, |_| Ok(data["assets"].clone())).unwrap();
         assert_eq!(modern.latest, "21.0.13.1+2-LTS");
-        assert_eq!(modern.review_by, Some(REVIEW_BY));
+        assert_eq!(modern.review_by, Some(utc("2031-09-01T00:00:00Z").unwrap()));
         let no_assets = |_: &str| panic!("cannot query an unverified major");
         assert!(feed.resolve(26, no_assets).unwrap_err().contains("EOSL"));
         assert!(feed.resolve(28, no_assets).unwrap_err().contains("Unknown"));
-        for clock in [REVIEWED - 1, REVIEW_BY] {
-            feed.now = clock;
-            assert!(feed.resolve(8, no_assets).is_err());
-            assert!(!feed.resolve(26, no_assets).unwrap_err().contains("EOSL"));
-        }
+        feed.now = REVIEW_BY;
+        assert!(feed.resolve(27, no_assets).is_err());
+        assert!(feed.resolve(8, |_| Ok(data["legacy"].clone())).is_ok());
+        assert_eq!(feed.confirmed_eol(26), Ok(Some(REVIEW_BY)));
+        feed.now = modern.review_by.unwrap();
+        assert!(feed.resolve(21, no_assets).is_err());
+        assert!(feed.confirmed_eol(21).is_err());
+    }
+
+    #[test]
+    fn future_ga_and_lts_lines_follow_live_vendor_evidence() {
+        let (mut feed, _) = temurin();
+        let Index::Temurin(info) = &mut feed.index else {
+            unreachable!()
+        };
+        info.available_releases.extend([28, 29]);
+        info.most_recent_feature_release = 28;
+        info.windows = roadmap::parse(
+            &TABLE
+                .replace("Java 27", "Java 28")
+                .replace("Java 25", "Java 29"),
+        )
+        .unwrap();
+        assert!(matches!(
+            info.reviewed(28, REVIEWED),
+            Ok(Support::Maintained { lts: false, .. })
+        ));
+        assert!(info.reviewed(29, REVIEWED).is_err());
+        info.available_lts_releases.insert(29);
+        info.most_recent_feature_release = 29;
+        assert!(matches!(
+            info.reviewed(29, REVIEWED),
+            Ok(Support::Maintained { lts: true, .. })
+        ));
+        assert!(info.reviewed(28, REVIEW_BY).is_err());
+        info.windows.get_mut(&29).unwrap().ended = true;
+        assert!(info.reviewed(29, REVIEW_BY).is_err());
     }
 
     #[test]

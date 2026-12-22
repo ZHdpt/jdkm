@@ -1,31 +1,33 @@
 # zhdpt jdkm
 
-**1.0.0-rc.4 development build · Native MSI removal**
+[![Verify and release](https://github.com/ZHdpt/jdkm/actions/workflows/ci.yml/badge.svg)](https://github.com/ZHdpt/jdkm/actions/workflows/ci.yml) · [Download v1.0.0](https://github.com/ZHdpt/jdkm/releases/tag/v1.0.0) · [Release notes](docs/releases/v1.0.0.md) · [MIT license](LICENSE)
 
-`jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. RC4 uses [native MSI removal](docs/design.md#native-msi-removal). Live removal trials are pending. Use a disposable desktop for machine changes. Re-enroll existing schedules after changing the executable. Scheduling remains opt-in and defaults to `patch`.
+`jdkm` maintains Oracle JDK and Eclipse Temurin on Windows x64. Preview WinGet patches, track feature releases and keep stable JDK paths, `JAVA_HOME`, PATH and Maven toolchains consistent when installers change physical directories.
+
+Windows 10 22H2 and Windows 11 x64 are targets. [Desktop testing is partial](docs/roadmap.md#windows-release-matrix). The build is unsigned. Scheduling is opt-in and defaults to patches. Disable schedules before changing the executable and re-enroll afterward.
 
 ## Start with read-only commands
 
-From a Windows x64 Rust development shell, follow the [build and verification guide](docs/m1.md) or run these commands with Cargo dependencies available.
+Download the [Windows x64 ZIP](https://github.com/ZHdpt/jdkm/releases/download/v1.0.0/zhdpt-jdkm-1.0.0-windows-x64.zip) and [SHA256SUMS](https://github.com/ZHdpt/jdkm/releases/download/v1.0.0/SHA256SUMS). Run `Get-FileHash .\zhdpt-jdkm-1.0.0-windows-x64.zip -Algorithm SHA256` and compare the ZIP line before extracting. From the extracted folder, try these commands without elevation.
 
 ```powershell
-cargo build --release --locked
-.\target\release\jdkm.exe list
-.\target\release\jdkm.exe current
-.\target\release\jdkm.exe doctor --offline
-.\target\release\jdkm.exe maven list --json
-.\target\release\jdkm.exe maven doctor
+.\jdkm.exe --version
+.\jdkm.exe list
+.\jdkm.exe current
+.\jdkm.exe doctor --offline
+.\jdkm.exe maven list --json
+.\jdkm.exe maven doctor
 ```
 
-No setup or elevation is required for inspection. Existing resources stay unmanaged until you explicitly adopt them. To see which patches are available, run an online preview.
+Preview updates or adoption before making changes.
 
 ```powershell
-.\target\release\jdkm.exe update
-.\target\release\jdkm.exe search --major 21 --diagnostics
-.\target\release\jdkm.exe adopt --all --links --maven --offline
+.\jdkm.exe update
+.\jdkm.exe search --major 21 --diagnostics
+.\jdkm.exe adopt --all --links --maven --offline
 ```
 
-The last command previews adoption. **Bare `jdkm` can now start an interactive setup review.** Read the [M3 operator guide](docs/m3.md) before using `--apply`. See the [release notes and compatibility limits](docs/m6.md) before testing on a disposable desktop. Scheduling starts disabled.
+**Bare `jdkm` can start interactive setup.** For ongoing use, put the executable in an administrator-controlled folder such as `C:\Program Files\zhdpt\jdkm\bin`. Read the [setup guide](docs/m3.md) before using `--apply`. Existing resources stay unmanaged until explicitly adopted. See [installation and scheduling](docs/m6.md) or [build from source](docs/m1.md).
 
 ## Profile and ownership
 
@@ -35,7 +37,7 @@ A managed installation is patched without an explicit requirement. To persist a 
 
 For missing installations, inspect `jdkm doctor --offline` first. Preview `jdkm restore 21 --vendor oracle` to restore a confirmed missing product or `jdkm release 21 --vendor oracle` to relinquish management while preserving files. Use `--remove-requirement` or `--keep-requirement` when the choice would leave an LTS requirement unsatisfied. `--stop-track` and `--clear-default` require explicit review of the affected selection. Release never deletes links or XML. Review any dangling references separately.
 
-Since RC3, `[reconciliation]` accepts `missing = "prompt"` (interactive maintenance), `"defer"` or `"restore"`. Automatic restoration needs one confirmed missing requirement, online evidence and approved maintenance. Only an explicit machine profile and fresh `maintain` or `full` enrollment can authorize scheduled restoration. A recovery takes a separate run. Unresolved identities block shared integration work across majors.
+`[reconciliation]` accepts `missing = "prompt"` (interactive maintenance), `"defer"` or `"restore"`. Automatic restoration needs one confirmed missing requirement, online evidence and approved maintenance. Only an explicit machine profile and fresh `maintain` or `full` enrollment can authorize scheduled restoration. A recovery takes a separate run. Unresolved identities block shared integration work across majors.
 
 ### Uninstall a managed JDK
 
@@ -49,7 +51,7 @@ Explicit uninstall is foreground only. JDKM uses Windows Installer for all remov
 
 An interactive replacement asks twice when a new installation is needed. The first prompt installs and verifies the destination while keeping the source. The second approves updating the references and removing the source. Declining the second prompt leaves both JDKs installed. Preview the same command to resume. An already verified, managed destination needs only the switch confirmation.
 
-Review a same-major change with `jdkm replace 21 --from oracle --to temurin`. The example keeps an unrelated Oracle 27 global default and shows both vendor aliases. RC4 checks Oracle 21 against the live MSI registration before installing the successor. WinGet pins and proxy settings still apply. An ambiguous or changed product blocks removal. There is no force option.
+Review a same-major change with `jdkm replace 21 --from oracle --to temurin`. The example keeps an unrelated Oracle 27 global default and shows both vendor aliases. JDKM checks Oracle 21 against the live MSI registration before installing the successor. WinGet pins and proxy settings still apply. An ambiguous or changed product blocks removal. There is no force option.
 
 Before switching vendors, verify the vendor rules, Maven selectors, available space for both installations and paths used by IDEs or services. A neutral requirement stays neutral. Add `--sync-config` to approve the listed vendor-specific changes when required, then `--apply` for the reviewed operation. The command uses the machine profile. It never widens the allowed vendor list. An external destination needs explicit adoption first.
 
@@ -59,7 +61,7 @@ JDKM verifies the successor before staging the switch. It preserves custom Maven
 
 | Document | What it covers |
 | --- | --- |
-| [RC2 qualification](docs/qualification.md) | Product codes, automatic retirement, patch upgrade and remaining checks |
+| [RC2 qualification](docs/qualification.md) | Historical WinGet removal trials and patch upgrade evidence |
 | [RC1 field test](docs/field-test.md) | Initial installation, patch recovery and scheduling |
 | [Release and scheduling](docs/m6.md) | Distribution, compatibility, scheduling, history and removal of the tool |
 | [Maintenance and retention](docs/m5.md) | Start a feature track and inspect fallback windows |

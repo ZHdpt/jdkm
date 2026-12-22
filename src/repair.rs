@@ -372,7 +372,7 @@ pub fn recover(store: &Store, writer: &Writer<'_>) -> Checked<()> {
         let actual = if xml.installation {
             observed(&xml.file)?
         } else {
-            platform::as_user(|| observed(&xml.file))?
+            store.as_user(|| observed(&xml.file))?
         };
         if actual.as_ref() == Some(&xml.after) {
             op.verified = true;
@@ -407,7 +407,7 @@ fn publish_xml(store: &Store, op: &mut Operation, edit: &Edit, installation: boo
         platform::machine_target(&edit.file)?;
         toolchains::apply(edit, &store.machine.join("private/backups"))
     } else {
-        platform::as_user(|| toolchains::apply(edit, &store.user.join("backups")))
+        store.as_user(|| toolchains::apply(edit, &store.user.join("backups")))
     }
 }
 

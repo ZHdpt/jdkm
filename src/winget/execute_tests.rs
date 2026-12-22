@@ -199,6 +199,54 @@ fn a_changed_pin_hash_scope_or_version_stops_before_the_installer() {
 }
 
 #[test]
+fn absent_packages_require_reviewed_and_refreshed_unpinned_evidence() {
+    let (approved, _) = fixture("system", "There are no pins configured.", 0);
+    let offer = evidence(&approved, false, false);
+    assert_eq!(offer.pinned, Some(false));
+    for (reply, pin) in [
+        ("Pins\nOracle.JDK.27 blocking", Some(true)),
+        ("unknown", None),
+    ] {
+        let (held, calls) = fixture("system", reply, 0);
+        let stale = evidence(&held, false, false);
+        assert_eq!(stale.pinned, pin);
+        let (clear, unexpected) = fixture("system", "There are no pins configured.", 0);
+        for (client, e) in [(&held, offer.clone()), (&clear, stale)] {
+            let error = client.change(&PackageOperation::Install(e)).unwrap_err();
+            assert!(error.contains("pin"));
+        }
+        assert!(calls.lock().unwrap().is_empty() && unexpected.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn temurin_cross_encoding_needs_a_confirmed_newer_available_build() {
+    let (mut client, calls) = fixture("system", "There are no pins configured.", 0);
+    let mut e = evidence(&client, true, true);
+    let run = client.run;
+    client.run = Box::new(move |args| match args {
+        ["list", ..] if !args.contains(&"--help") => Ok(ZH_LIST
+            .replace("17.0.20.1+1", "17.0.21.1+1")
+            .replace("17.0.20.101", "17.0.21.10001")),
+        _ => run(args),
+    });
+    e.installed = Some("17.0.21.10001".into());
+    assert_eq!(
+        client.change(&PackageOperation::Upgrade(e.clone())),
+        Ok(Outcome::Success)
+    );
+    for revision in ["17.0.21.10002", "17.0.21.10003", "17.0.21.10100"] {
+        e.installed = Some(revision.into());
+        assert!(
+            client
+                .change(&PackageOperation::Upgrade(e.clone()))
+                .is_err()
+        );
+    }
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn failure_and_restart_never_trigger_a_second_command_or_a_direct_retry() {
     for (code, reason) in [
         (0x8A150041, "agreements"),
@@ -208,7 +256,7 @@ fn failure_and_restart_never_trigger_a_second_command_or_a_direct_retry() {
         (0x8A15003A, "policy"),
         (1603, "failed"),
     ] {
-        let (w, calls) = fixture("proxy", "", code);
+        let (w, calls) = fixture("proxy", "There are no pins configured.", code);
         let op = PackageOperation::Install(evidence(&w, false, false));
         let Outcome::Failed(message) = w.change(&op).unwrap() else {
             panic!()
@@ -223,7 +271,7 @@ fn failure_and_restart_never_trigger_a_second_command_or_a_direct_retry() {
 
 #[test]
 fn losing_status_after_launch_is_distinct_from_refusal_to_launch() {
-    let (mut w, calls) = fixture("proxy", "", 0x80072EE2);
+    let (mut w, calls) = fixture("proxy", "There are no pins configured.", 0x80072EE2);
     let op = PackageOperation::Install(evidence(&w, false, false));
     assert!(matches!(w.change(&op), Ok(Outcome::Indeterminate(_))));
     assert_eq!(calls.lock().unwrap().len(), 1);

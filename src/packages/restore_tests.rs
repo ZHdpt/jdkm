@@ -80,6 +80,9 @@ fn restoration_installs_without_upgrade_and_rebinds_only_verified_msi_runtime() 
     let (c, mut h, r, mut reg, _) = missing(tmp.path(), &e.key);
     let old = absent(&c, &r, &h, &r.observe(&c, &h), &e.key).unwrap();
     assert!(matches!(operation(&e), PackageOperation::Install(_)));
+    // Older restore journals recorded no pin status. Reconcile the observed
+    // result without authorizing another installation from that evidence.
+    assert!(require_install_offer(&e).unwrap_err().contains("unknown"));
     offer_allowed(&old, &e).unwrap();
     let mut changed = old.clone();
     changed.version = "17.0.20.10001".into();

@@ -26,6 +26,12 @@ foreach ($path in $html.Keys) {
         if ($ref -match '^https?://') { continue }
         $file, $id = [Uri]::UnescapeDataString($ref).Split('#', 2)
         $target = if ($file) { [IO.Path]::GetFullPath($file, [IO.Path]::GetDirectoryName($path)) } else { $path }
+        if (!$id -and [IO.Path]::GetExtension($target) -ne '.md' -and
+            $target.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and
+            (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $count++
+            continue
+        }
         if (!$html.ContainsKey($target) -or ($id -and !$html[$target].Contains('id="' + $id + '"'))) {
             throw "Broken link $ref in $path"
         }

@@ -68,7 +68,7 @@ fn xml_access<T>(
     if installation {
         f(&store.machine.join("private/backups"))
     } else {
-        platform::as_user(|| f(&store.user.join("backups")))
+        store.as_user(|| f(&store.user.join("backups")))
     }
 }
 
@@ -685,7 +685,11 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
                 msi::Product::resolve(&s, &op.key)?.verify(true)?;
             }
             platform::managed_home(&op.home)?;
-            op.recover_environment(&journal, integrations::restore_environment)?;
+            let key = op.key.clone();
+            let home = op.home.clone();
+            op.recover_environment(&journal, |env| {
+                integrations::restore_environment(env, &key, Some(&home), None)
+            })?;
             if let Some(staged) = &op.staged {
                 staged.defaults.rollback()?;
             }
@@ -731,7 +735,7 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
             let c = effective.as_ref().unwrap_or(c);
             if op.phase != Phase::Restored {
                 op.removed(c)?;
-                integrations::restore_environment(&op.environment)?;
+                integrations::restore_environment(&op.environment, &op.key, Some(&op.home), None)?;
                 if let Some(a) = &op.alias {
                     a.remove()?;
                 }

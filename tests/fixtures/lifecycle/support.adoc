@@ -1,0 +1,44 @@
+|===
+
+| {col-java-version} | {col-first-availability} | {col-latest-release} | {col-next-release-due} | {col-end-of-availability} ^[1]^
+
+| Java 27
+| {month-mar} 2026
+| {month-jul} 2026 +
+[.small]#jdk-27.0.1+2#
+| {month-jan} 2027 +
+[.small]#jdk-27.0.2#
+| {month-mar} 2027
+
+| Java 26
+| {month-mar} 2026
+| {month-jul} 2026 +
+[.small]#jdk-26.0.1+2#
+| EOSL^[2]^
+| {month-sep} 2026
+
+| Java 25 (LTS)
+| {month-mar} 2025
+| {month-jul} 2026 +
+[.small]#jdk-25.0.1+2#
+| {month-jan} 2027 +
+[.small]#jdk-25.0.2#
+| {at-least} {month-sep} 2033
+
+| Java 21 (LTS)
+| {month-mar} 2023
+| {month-jul} 2026 +
+[.small]#jdk-21.0.1+2#
+| {month-jan} 2027 +
+[.small]#jdk-21.0.2#
+| {at-least} {month-sep} 2031
+
+| Java 8 (LTS)
+| {month-mar} 2014
+| {month-jul} 2026 +
+[.small]#jdk-8.0.1+2#
+| {month-jan} 2027 +
+[.small]#jdk-8.0.2#
+| {at-least} {month-sep} 2032
+
+|===

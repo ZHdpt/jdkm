@@ -1,7 +1,9 @@
-name: Rust CI
+name: Verify and release
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -9,6 +11,7 @@ permissions:
 
 jobs:
   verify:
+    timeout-minutes: 30
     name: ${{ matrix.os }} / Rust ${{ matrix.rust }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -19,7 +22,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install toolchain
@@ -43,3 +46,51 @@ jobs:
         run: |
           ./scripts/check-docs.ps1
           ./scripts/package.ps1
+          $project = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          $version = $project.version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag does not match v$version"
+          }
+          $out = "target/package/$($project.name)-$version-windows-x64"
+          Copy-Item -LiteralPath "docs/releases/v$version.md" -Destination "$out/notes.md"
+          "package=$out" >> $env:GITHUB_ENV
+      - name: Upload verified Windows x64 build
+        if: runner.os == 'Windows' && matrix.rust == 'stable'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: ${{ env.package }}/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish Windows x64
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+      - name: Verify release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="zhdpt-jdkm-${GITHUB_REF_NAME#v}-windows-x64.zip"
+          test -s notes.md
+          sha256sum jdkm.exe "$archive" | diff --strip-trailing-cr - SHA256SUMS
+          unzip -p "$archive" jdkm.exe | cmp - jdkm.exe
+          unzip -p "$archive" "docs/releases/$GITHUB_REF_NAME.md" | cmp - notes.md
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - name: Publish verified files from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "zhdpt jdkm $GITHUB_REF_NAME" --notes-file notes.md \
+            "$ARCHIVE" jdkm.exe SHA256SUMS

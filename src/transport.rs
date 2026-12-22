@@ -52,15 +52,32 @@ fn endpoint(url: &str) -> Result<(&str, &str), String> {
 
 pub fn get_json(url: &str, network: &Network) -> Result<Value, String> {
     let (host, path) = endpoint(url)?;
+    let bytes = fetch(host, path, network, "application/json")?;
+    serde_json::from_slice(&bytes).map_err(|_| "Invalid vendor JSON response".into())
+}
+
+// This is the source of the table on adoptium.net/support. Do not allow
+// arbitrary GitHub content or follow redirects from the fixed destination.
+pub(crate) fn temurin_roadmap(network: &Network) -> Result<String, String> {
+    let bytes = fetch(
+        "raw.githubusercontent.com",
+        "adoptium/adoptium.net/main/content/asciidoc-pages/support/_partials/support-table.adoc",
+        network,
+        "text/plain",
+    )
+    .map_err(|e| format!("Cannot read the Adoptium support roadmap. {e}"))?;
+    String::from_utf8(bytes).map_err(|_| "Invalid Adoptium support roadmap encoding".into())
+}
+
+fn fetch(host: &str, path: &str, network: &Network, accept: &str) -> Result<Vec<u8>, String> {
     let route = route(network)?;
     #[cfg(windows)]
     {
-        let bytes = windows::get(host, path, route)?;
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid vendor JSON response".into())
+        windows::get(host, path, route, accept)
     }
     #[cfg(not(windows))]
     {
-        let _ = (host, path, route);
+        let _ = (host, path, route, accept);
         Err("Live vendor queries require Windows".into())
     }
 }
@@ -119,7 +136,12 @@ mod windows {
         }
     }
 
-    pub(super) fn get(host: &str, path: &str, route: Route<'_>) -> Result<Vec<u8>, String> {
+    pub(super) fn get(
+        host: &str,
+        path: &str,
+        route: Route<'_>,
+        accept: &str,
+    ) -> Result<Vec<u8>, String> {
         let started = Instant::now();
         let (access, proxy) = match route {
             Route::System => (WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None),
@@ -129,7 +151,7 @@ mod windows {
         let agent = wide(concat!("zhdpt-jdkm/", env!("CARGO_PKG_VERSION")));
         let server = wide(host);
         let object = wide(&format!("/{path}"));
-        let headers = wide("Accept: application/json\r\nCache-Control: no-cache\r\n");
+        let headers = wide(&format!("Accept: {accept}\r\nCache-Control: no-cache\r\n"));
         // SAFETY: All string arguments are NUL-terminated and live through
         // the synchronous request. A null bypass list forces the named proxy.
         // Child handles are closed before their parents in reverse drop order.

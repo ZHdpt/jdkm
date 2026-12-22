@@ -214,9 +214,7 @@ impl Explicit<'_> {
                 now(),
             );
             let offer = offer_catalog.get(to, now())?;
-            if offer.installed.is_some() || offer.pinned == Some(true) {
-                return Err("Unexpected target registration or pin".into());
-            }
+            require_install_offer(offer)?;
             support.lines.insert(to.clone(), offer.lts);
             supported(&after, &migration.next, to, &support)?;
             let alias = installation_alias(&after, &host::capture()?, to)?;

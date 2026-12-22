@@ -253,6 +253,8 @@ fn installer_junction_is_reused_but_never_owned() {
 
 #[test]
 fn installer_recovery_preserves_raw_path_order_and_type_and_absent_home() {
+    let key = crate::catalog::Key::new(17, "temurin");
+    let installed = Path::new(r"C:\Program Files\Eclipse Adoptium\jdk-17.0.21.102-hotspot");
     let mut reg = Fake::default();
     let prior =
         r#"%SystemRoot%;"C:\tools;extra";;C:\Program Files\Common Files\Oracle\Java\javapath"#;
@@ -281,15 +283,17 @@ fn installer_recovery_preserves_raw_path_order_and_type_and_absent_home() {
             expand: false,
         },
     );
-    installer::restore(&original, &mut reg).unwrap();
+    installer::restore(&original, &mut reg, &key, None, Some(installed)).unwrap();
     assert_eq!(reg.0["Path"].text, prior);
     assert!(reg.0["Path"].expand);
     assert!(!reg.0.contains_key("JAVA_HOME"));
-    installer::restore(&original, &mut reg).unwrap();
+    installer::restore(&original, &mut reg, &key, None, Some(installed)).unwrap();
 }
 
 #[test]
 fn unrecognized_install_edits_block_restoration_of_both_settings() {
+    let key = crate::catalog::Key::new(21, "oracle");
+    let installed = Path::new(r"C:\Program Files\Java\jdk-21");
     let mut reg = Fake::default();
     let original = installer::capture(&reg).unwrap();
     let home = r"%ProgramFiles%\Java\jdk-21";
@@ -308,9 +312,82 @@ fn unrecognized_install_edits_block_restoration_of_both_settings() {
         },
     );
     let foreign = reg.0.clone();
-    assert!(installer::restore(&original, &mut reg).is_err());
+    assert!(installer::restore(&original, &mut reg, &key, None, Some(installed)).is_err());
     assert_eq!(reg.0, foreign);
     reg.0.remove("Path");
     reg.0.get_mut("JAVA_HOME").unwrap().text = r"C:\my custom JDK".into();
-    assert!(installer::restore(&original, &mut reg).is_err());
+    assert!(installer::restore(&original, &mut reg, &key, None, Some(installed)).is_err());
+}
+
+#[test]
+fn recovery_does_not_erase_another_vendor_or_another_edition_of_the_same_jdk() {
+    let key = crate::catalog::Key::new(17, "temurin");
+    let old = Path::new(r"D:\Program Files\Eclipse Adoptium\jdk-17.0.20.101-hotspot");
+    let new = Path::new(r"D:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot");
+    let value = |text: String| Value { text, expand: true };
+    let mut reg = Fake::default();
+    reg.0.insert(
+        "Path".into(),
+        value(format!(r"{}\bin;C:\tools", old.display())),
+    );
+    reg.0
+        .insert("JAVA_HOME".into(), value(old.display().to_string()));
+    let original = installer::capture(&reg).unwrap();
+    let rollback = |reg: &mut Fake| installer::restore(&original, reg, &key, Some(old), Some(new));
+    for other in [
+        r"D:\Program Files\Java\jdk-21",
+        r"%ProgramFiles%\Eclipse Adoptium\jdk-11.0.32.101-hotspot",
+        r"D:\Program Files\Eclipse Adoptium\jdk-17.0.21.102-hotspot",
+    ] {
+        for (home, bin) in [
+            (other, new.to_str().unwrap()),
+            (new.to_str().unwrap(), other),
+        ] {
+            reg.0
+                .insert("Path".into(), value(format!(r"{bin}\bin;C:\tools")));
+            reg.0.insert("JAVA_HOME".into(), value(home.into()));
+            let edited = reg.0.clone();
+            assert!(rollback(&mut reg).is_err());
+            assert_eq!(reg.0, edited);
+        }
+    }
+    reg.0.insert(
+        "Path".into(),
+        value(format!(r#"C:\tools;"{}\bin""#, new.display())),
+    );
+    reg.0.insert(
+        "JAVA_HOME".into(),
+        value(r"%ProgramW6432%\Eclipse Adoptium\jdk-17.0.21.10002-hotspot".into()),
+    );
+    rollback(&mut reg).unwrap();
+    assert_eq!(installer::capture(&reg).unwrap(), original);
+}
+
+#[test]
+fn only_a_verified_oracle_operation_can_restore_an_oracle_shim() {
+    let mut reg = Fake::default();
+    let oracle = crate::catalog::Key::new(21, "oracle");
+    let temurin = crate::catalog::Key::new(21, "temurin");
+    let old = Path::new(r"D:\Program Files\Java\jdk-21.0.12");
+    let other = Path::new(r"D:\Program Files\Eclipse Adoptium\jdk-21.0.13.102-hotspot");
+    for shim in [
+        r"D:\Program Files\Common Files\Oracle\Java\javapath",
+        r"%CommonProgramFiles%\Oracle\Java\javapath",
+        r"%ProgramData%\Oracle\Java\javapath",
+    ] {
+        reg.0.insert(
+            "Path".into(),
+            Value {
+                text: format!(r"C:\tools;{shim}"),
+                expand: true,
+            },
+        );
+        let original = installer::capture(&reg).unwrap();
+        reg.0.get_mut("Path").unwrap().text = r"C:\tools".into();
+        assert!(installer::restore(&original, &mut reg, &temurin, Some(other), None).is_err());
+        assert!(installer::restore(&original, &mut reg, &oracle, None, None).is_err());
+        assert_eq!(reg.0["Path"].text, r"C:\tools");
+        installer::restore(&original, &mut reg, &oracle, Some(old), None).unwrap();
+        assert_eq!(installer::capture(&reg).unwrap(), original);
+    }
 }

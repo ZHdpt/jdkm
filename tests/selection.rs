@@ -41,7 +41,7 @@ fn offer(cat: &mut Catalog, n: u32, vendor: &str, installed: Option<&str>) {
         installer_type: "wix".into(),
         url,
         sha256: "a".repeat(64),
-        pinned: installed.map(|_| false),
+        pinned: Some(false),
     };
     let e = Evidence::confirm(key.clone(), line, candidate, installed, NOW).unwrap();
     cat.entries.insert(key, e);
@@ -128,6 +128,46 @@ fn fresh_requests_are_limited_to_configured_majors() {
             .actions
             .is_empty()
     );
+}
+
+#[test]
+fn pinned_or_unknown_absent_targets_stay_held_without_switching_vendors() {
+    let s = empty();
+    let mut cat = Catalog::default();
+    let mut c = Config::default();
+    c.policy.ensure_lts = vec![21];
+    c.policy.feature_major = Some(27);
+    for n in [21, 27] {
+        offer(&mut cat, n, "oracle", None);
+        offer(&mut cat, n, "temurin", None);
+    }
+    for pins in [Some(true), None, Some(false)] {
+        for major in [21, 27] {
+            cat.entries
+                .get_mut(&Key::new(major, "oracle"))
+                .unwrap()
+                .pinned = pins;
+        }
+        if pins == Some(false) {
+            c.retention.pinned_majors = vec![21, 27];
+        } else {
+            let explicit = preview(
+                &c,
+                &s,
+                &cat,
+                None,
+                Intent::Install {
+                    major: 21,
+                    vendor: None,
+                },
+            );
+            assert!(explicit.actions.is_empty() && explicit.blockers.len() == 1);
+        }
+        let plan = preview(&c, &s, &cat, None, Intent::Maintain);
+        assert!(plan.actions.is_empty() && plan.projected_default.is_none());
+        assert_eq!(plan.blockers.len(), 2, "{:?}", plan.blockers);
+        assert!(plan.blockers.iter().all(|b| b.contains("pin")));
+    }
 }
 
 #[test]
@@ -292,6 +332,13 @@ fn verified_enrollment_advances_without_reinstalling_the_seed() {
     assert_eq!(after.actions.len(), 1, "do not patch a superseded non-LTS");
     assert!(after.warnings.iter().any(|w| w.code == "policy.superseded"));
     assert_eq!(after.projected_default, Some(Key::new(28, "oracle")));
+    for pin in [None, Some(true)] {
+        cat.entries.get_mut(&Key::new(28, "oracle")).unwrap().pinned = pin;
+        let blocked = preview(&c, &s, &cat, Some(&active), Intent::Maintain);
+        assert!(blocked.actions.is_empty() && !blocked.blockers.is_empty());
+        assert!(blocked.successor.is_none() && blocked.projected_default.is_none());
+    }
+    cat.entries.get_mut(&Key::new(28, "oracle")).unwrap().pinned = Some(false);
     for n in [27, 28] {
         c.distribution
             .overrides

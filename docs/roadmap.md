@@ -4,7 +4,7 @@
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
-The first implementation milestone delivers a read-only inventory. M4 introduces supervised patching. M5 verifies feature transitions and safe retirement. M6 adds opt-in scheduling, qualifies unattended operation and packages the release. Both **Windows 10 22H2 x64** and **Windows 11 x64** are required for v1.0.
+The first implementation milestone delivers a read-only inventory. M4 introduces supervised patching. M5 verifies feature transitions and safe retirement. M6 adds opt-in scheduling and packages the release. **Windows 10 22H2 x64** and **Windows 11 x64** are targets. The [first public release](releases/v1.0.0.md) uses reduced field qualification.
 
 M0 records design decisions. For M1 and M2, local Windows and portable tests can close a milestone when hosted runners or disposable desktops are unavailable. Record each gap separately. This reduces the cost of development while leaving OS and installer behavior unverified. See the [M1 verification guide](m1.md).
 
@@ -139,9 +139,17 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 **Deferred field evidence.** The [RC2 trials](qualification.md#qualified-products) tested WinGet uninstall. Verify [D12](design.md#native-msi-removal) independently on disposable desktops. Include Oracle 21 to Temurin 21 with an unrelated default, removal of each vendor, both retirement modes, a matching per-user product, installer errors, restart recovery and re-enrollment on both OS families. Preserve before and after registrations, MSI events, surviving hashes and toolchain files.
 
+## 1.0.0 release review
+
+**Standards** — Four issues fixed. Installer recovery now limits environment rollback to verified homes and applicable Oracle shims. Installation requires known WinGet pin state. Temurin package ordering accounts for both verified revision encodings. Test stores use their existing user context abstraction so headless builds do not need a desktop session.
+
+**Spec** — Four issues fixed and one limitation documented. The [Adoptium roadmap](m2.md) replaces a blanket expiry date. Saving a future LTS uses matching evidence. LTS retention begins at enrollment. WinGet validates client capabilities and legacy Oracle rows without enumerating individual patch releases. The native installer call remains synchronous. If Windows Installer stops responding, inspect the product and installer activity before recovery. JDKM cannot safely infer failure or replay removal.
+
+The Windows and Ubuntu CI jobs build and test Rust stable and the minimum supported compiler. On a matching version tag, the release job checks the archived executable, notes and SHA-256 manifest from the same run before publishing. Only the tag job receives write permission.
+
 ## Windows release matrix
 
-The same release candidate must pass on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below still require full qualification. The [initial field test](field-test.md) and [RC2 trials](qualification.md) record partial evidence from one Windows 11 guest. Use separate disposable x64 environments with snapshots for machine-changing tests.
+Full desktop qualification requires testing the same build on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below still require full qualification. The [initial field test](field-test.md) and [RC2 trials](qualification.md) record partial evidence from one Windows 11 guest. Use separate disposable x64 environments with snapshots for machine-changing tests.
 
 | Qualification | Windows 10 22H2 x64 | Windows 11 x64 | Evidence to retain |
 | --- | --- | --- | --- |
@@ -153,11 +161,11 @@ The same release candidate must pass on both OS families. Windows 11 success can
 
 Use the observed WinGet 1.30.320 and Maven 3.9.12 as reference versions. Determine minimum client capabilities through tests. M2 establishes the required command capabilities. Record tested client versions per OS. The [reference inventory](design.md#worked-example) covers Temurin 8, 11 and 17 plus Oracle 21, 25 and 27. Replay the dated offers in fixtures. For live runs, use eligible versions actually available at test time and explain differences from the fixture.
 
-**Release decision.** Publish results by OS, vendor, major, architecture, scope and operation. Record upstream certification separately from observed behavior. Document blocked combinations with a reason and a negative test. A family-specific limitation does not waive the requirement for working package maintenance and verified full-mode transitions on each OS. Hold v1.0 if any required workflow lacks passing evidence on one or both targets.
+**Release decision.** Publish results by OS, vendor, major, architecture, scope and operation. Record upstream certification separately from observed behavior. Document blocked combinations with a reason and a negative test. For 1.0.0 the maintainer accepted reduced field qualification because both disposable OS environments were unavailable. Publish after review, Windows packaging and green CI. Retain the open rows for later desktop testing. A successful hosted build does not qualify an installer or scheduler.
 
 ## First release criteria
 
-Each row requires recorded evidence. Synthetic tests establish decision logic. Only disposable-machine integration runs establish Windows installer behavior. Keep the development candidate separate from final release qualification. Block unsafe or ambiguous targets at runtime. The decision IDs refer to the README.
+These are the full qualification goals, including deferred field work. Each completed row requires recorded evidence. Synthetic tests establish decision logic. Only disposable-machine integration runs establish Windows installer behavior. Keep the development candidate separate from final release qualification. Block unsafe or ambiguous targets at runtime. The decision IDs refer to the README.
 
 | Acceptance case | Decision | Required result | Evidence |
 | --- | --- | --- | --- |

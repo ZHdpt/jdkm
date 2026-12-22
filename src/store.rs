@@ -240,7 +240,9 @@ impl Store {
         })
     }
 
-    fn as_user<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    /// Live stores use the SID from the calling Windows token. Synthetic
+    /// stores use fixture names and do not depend on a desktop session.
+    pub(crate) fn as_user<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         #[cfg(windows)]
         if self.sid.starts_with("S-1-") {
             return crate::platform::as_user(f);

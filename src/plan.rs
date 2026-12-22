@@ -643,11 +643,6 @@ impl Planner<'_> {
     fn maintain(&self, p: &mut Plan) {
         let policy = &self.config.policy;
         let feature = self.feature_target(p);
-        if let (Some(active), Some((n, _))) = (self.enrolled, feature)
-            && n > active.major
-        {
-            p.successor = Some(Key::new(n, &active.vendor));
-        }
         for &n in &policy.ensure_lts {
             if !feature.is_some_and(|(m, _)| m == n) {
                 self.ensure(p, n, None, true, "policy.ensure_lts");
@@ -661,6 +656,12 @@ impl Planner<'_> {
                 policy.ensure_lts.contains(&n),
                 "policy.feature_major",
             );
+            if let Some(active) = self.enrolled
+                && n > active.major
+                && p.blockers.is_empty()
+            {
+                p.successor = Some(Key::new(n, &active.vendor));
+            }
         }
     }
 
@@ -734,6 +735,12 @@ impl Planner<'_> {
             return;
         }
         let mut reasons = Vec::new();
+        if source != "install" && c.retention.pinned_majors.contains(&n) {
+            p.blockers.push(format!(
+                "JDK {n} is pinned. Automatic installation is disabled."
+            ));
+            return;
+        }
         for vendor in &dist.preference {
             if explicit.is_some_and(|v| v != vendor) {
                 continue;
@@ -744,6 +751,19 @@ impl Planner<'_> {
                 Ok(e) if lts && !e.lts => "Requested ensure_lts target is not LTS".into(),
                 Ok(e) if e.installed.is_some() => {
                     "Installed product needs inventory reconciliation".into()
+                }
+                // A pin holds the selected target. It does not authorize
+                // silently installing a lower-preference vendor instead.
+                Ok(e) if e.pinned != Some(false) => {
+                    p.hold(
+                        &k,
+                        if e.pinned.is_some() {
+                            "WinGet pin prevents installation"
+                        } else {
+                            "WinGet pin status is unknown"
+                        },
+                    );
+                    return;
                 }
                 Ok(e) => {
                     p.package(e, "Missing requested major", source, c);

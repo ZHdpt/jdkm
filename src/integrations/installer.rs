@@ -1,7 +1,9 @@
 //! Installer side effects are reconciled before ordinary default selection.
 //! Raw values belong only in the protected operation journal.
 use super::{Registry, Value, path_entries, platform};
+use crate::catalog::Key;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,8 +23,15 @@ pub fn capture_environment() -> Result<OriginalEnvironment, String> {
     capture(&platform::Machine)
 }
 
-pub fn restore_environment(original: &OriginalEnvironment) -> Result<(), String> {
-    restore(original, &mut platform::Machine)
+/// The journal stores the original settings. Derive the only permitted
+/// installer changes from the product identities reverified by recovery.
+pub fn restore_environment(
+    original: &OriginalEnvironment,
+    key: &Key,
+    previous: Option<&Path>,
+    installed: Option<&Path>,
+) -> Result<(), String> {
+    restore(original, &mut platform::Machine, key, previous, installed)
 }
 
 fn normalized(value: &str) -> String {
@@ -30,78 +39,90 @@ fn normalized(value: &str) -> String {
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(value);
-    text.replace('/', "\\")
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(text)
+        .replace('/', "\\")
         .trim_end_matches('\\')
-        .to_ascii_lowercase()
+        .to_lowercase()
 }
 
-fn vendor_home(home: &str) -> bool {
-    let Some((base, folder)) = home.rsplit_once('\\') else {
-        return false;
-    };
-    let Some(version) = folder.strip_prefix("jdk-") else {
-        return false;
-    };
-    let version = version.strip_suffix("-hotspot").unwrap_or(version);
-    if !version
-        .split('.')
-        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return false;
-    }
-    let Some((parent, vendor)) = base.rsplit_once('\\') else {
-        return false;
-    };
-    if !matches!(vendor, "java" | "eclipse adoptium") {
-        return false;
-    }
-    let root = std::env::var("ProgramW6432")
-        .or_else(|_| std::env::var("ProgramFiles"))
-        .unwrap_or_else(|_| r"C:\Program Files".into());
-    parent == normalized(&root) || matches!(parent, "%programfiles%" | "%programw6432%")
+struct Scope {
+    homes: Vec<String>,
+    shims: Vec<String>,
 }
 
-fn vendor_bin(value: &str) -> bool {
-    let path = normalized(value);
-    if path.strip_suffix(r"\bin").is_some_and(vendor_home) {
-        return true;
+impl Scope {
+    fn new(key: &Key, previous: Option<&Path>, installed: Option<&Path>) -> Result<Self, String> {
+        let vendor = match key.vendor.as_str() {
+            "oracle" => "java",
+            "temurin" => "eclipse adoptium",
+            _ => return Err("Unsupported installer environment".into()),
+        };
+        let mut homes = vec![];
+        let mut shims = vec![];
+        for home in [previous, installed].into_iter().flatten() {
+            let path = normalized(home.to_str().ok_or("Non-Unicode installer home")?);
+            let (parent, folder) = path.rsplit_once('\\').ok_or("Missing vendor path")?;
+            let (root, dir) = parent
+                .rsplit_once('\\')
+                .ok_or("Missing installation root")?;
+            if dir != vendor || folder.is_empty() || root.is_empty() {
+                return Err("Unexpected installer home for the approved vendor".into());
+            }
+            for prefix in [root, "%programfiles%", "%programw6432%"] {
+                homes.push(format!(r"{prefix}\{dir}\{folder}"));
+            }
+            if key.vendor == "oracle" {
+                shims.push(format!(r"{root}\common files\oracle\java\javapath"));
+            }
+        }
+        // Oracle uses shared launchers. Never discount these differences
+        // during a Temurin operation, or without a verified Oracle home.
+        if !shims.is_empty() {
+            for common in [
+                r"c:\program files (x86)\common files",
+                r"c:\programdata",
+                "%commonprogramfiles%",
+                "%commonprogramfiles(x86)%",
+                "%programdata%",
+            ] {
+                shims.push(format!(r"{common}\oracle\java\javapath"));
+            }
+        }
+        Ok(Self { homes, shims })
     }
-    let Some(common) = path.strip_suffix(r"\oracle\java\javapath") else {
-        return false;
-    };
-    matches!(
-        common,
-        r"c:\program files\common files"
-            | r"c:\program files (x86)\common files"
-            | r"c:\programdata"
-            | "%commonprogramfiles%"
-            | "%commonprogramfiles(x86)%"
-            | "%programdata%"
-    )
-}
 
-fn remaining(path: &Option<Value>) -> Result<Vec<&str>, String> {
-    let Some(raw) = path else {
-        return Ok(Vec::new());
-    };
-    Ok(path_entries(&raw.text)?
-        .into_iter()
-        .filter(|v| !vendor_bin(v))
-        .collect())
+    fn remaining<'a>(&self, path: &'a Option<Value>) -> Result<Vec<&'a str>, String> {
+        let Some(raw) = path else { return Ok(vec![]) };
+        Ok(path_entries(&raw.text)?
+            .into_iter()
+            .filter(|entry| {
+                let p = normalized(entry);
+                !self.shims.contains(&p)
+                    && !p
+                        .strip_suffix(r"\bin")
+                        .is_some_and(|home| self.homes.iter().any(|h| h == home))
+            })
+            .collect())
+    }
 }
 
 pub(super) fn restore(
     original: &OriginalEnvironment,
     reg: &mut dyn Registry,
+    key: &Key,
+    previous: Option<&Path>,
+    installed: Option<&Path>,
 ) -> Result<(), String> {
     let mut expected = capture(reg)?;
     if expected == *original {
         return Ok(());
     }
+    let scope = Scope::new(key, previous, installed)?;
     // A foreign addition, deletion, reorder or spelling change must survive.
     // No writes to either key until every difference is accounted for.
     if expected.path != original.path
-        && (remaining(&expected.path)? != remaining(&original.path)?
+        && (scope.remaining(&expected.path)? != scope.remaining(&original.path)?
             || expected.path.as_ref().map(|v| &v.text) == original.path.as_ref().map(|v| &v.text))
     {
         return Err(
@@ -113,7 +134,7 @@ pub(super) fn restore(
             .home
             .as_ref()
             .or(original.home.as_ref())
-            .is_some_and(|v| vendor_home(&normalized(&v.text)))
+            .is_some_and(|v| scope.homes.contains(&normalized(&v.text)))
     {
         return Err(
             "Unexpected machine JAVA_HOME edit. Preserve it and review installer effects.".into(),

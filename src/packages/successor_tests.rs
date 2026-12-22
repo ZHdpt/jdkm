@@ -47,8 +47,21 @@ fn temporary_pair_binds_original_product_profile_and_selection() {
     assert_eq!(temp.default.strategy, DefaultStrategy::Manual);
     assert_eq!(temp.distribution.uniqueness, Uniqueness::VendorMajor);
     assert!(!temp.maven.auto_sync && !temp.links.manage_vendor_current);
-    let e = offer();
+    // A pending journal may predate pin evidence on absent products.
+    let mut e = offer();
     b.verify(&store, &temp, &r, &h, &e).unwrap();
+    assert!(
+        precondition(&temp, &r, &s, &e, false)
+            .unwrap_err()
+            .contains("unknown")
+    );
+    e.pinned = Some(true);
+    assert!(
+        precondition(&temp, &r, &s, &e, false)
+            .unwrap_err()
+            .contains("pinned")
+    );
+    e.pinned = Some(false);
     assert!(precondition(&c, &r, &s, &e, false).is_err());
     assert_eq!(precondition(&temp, &r, &s, &e, false).unwrap(), None);
     assert!(b.verify(&store, &c, &r, &h, &e).is_err());

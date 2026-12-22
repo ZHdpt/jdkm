@@ -64,6 +64,23 @@ pub struct Machine {
     pub installation: Vec<Record>,
 }
 
+impl Machine {
+    pub(crate) fn retain_lts(&mut self, k: &Key) {
+        if !self.retained_lts.contains(k) {
+            self.retained_lts.push(k.clone());
+            self.retained_lts.sort();
+        }
+    }
+
+    /// A verified LTS holds its retention role from the first enrollment.
+    pub(crate) fn enroll(&mut self, k: &Key, lts: bool) {
+        self.track = Some(k.clone());
+        if lts {
+            self.retain_lts(k);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct User {
@@ -330,7 +347,8 @@ impl Records {
                         && (requested.is_some()
                             || s.jdks.iter().filter(|o| o.major == j.major).count() == 1)
                     {
-                        next.machine.track = Some(id.key.clone());
+                        next.machine
+                            .enroll(&id.key, crate::policy::designated_lts(j));
                     }
                     next.machine.packages.push(id);
                 }
