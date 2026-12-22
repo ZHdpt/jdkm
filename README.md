@@ -54,6 +54,11 @@ The last command previews adoption. **Bare `jdkm` can now start an interactive s
 | [D4 · Maven](docs/design.md#maven-toolchains) | Use the user file by default. Sync only generated or explicitly adopted JDK entries. Preserve project labels, custom XML and unrelated toolchains. |
 | [D5 · Automation](docs/design.md#maintenance-and-scheduling) | Preview by default. Scheduling is disabled until enabled and defaults to `patch`. Only explicit `full` enrollment authorizes unattended retirement after all retention and eligibility checks. |
 | [D6 · Platform](docs/design.md#platform-support-and-extensibility) | Ship a standalone `jdkm.exe` and a ZIP for both Windows targets. Use built-in Rust providers, default JDK directories and a portable planner. Defer custom installation paths and native Linux deployment. |
+| [D7 · Requirements](docs/design.md#managed-jdk-lifecycle) | Keep ownership separate from persistent requirements. Save only on request. |
+| [D8 · Reconciliation](docs/design.md#managed-jdk-lifecycle) | Verify absence, offer release or restoration and defer unattended by default. |
+| [D9 · Replacement](docs/design.md#managed-jdk-lifecycle) | Verify a same-major successor before approved vendor migration. |
+| [D10 · Transparency](docs/design.md#managed-jdk-lifecycle) | Explain effective configuration, sources and decisions by major. |
+| [D11 · Uninstall](docs/design.md#managed-jdk-lifecycle) | Review exact removal, dependencies, fallback and requirement changes together. |
 
 ## First use
 

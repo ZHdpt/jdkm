@@ -1,0 +1,104 @@
+# zhdpt jdkm 1.0.0-rc.2 | Schema 1 | Reference, not an inventory
+# See configuration.md for command behavior, ownership and missing JDKs.
+# Active lines reproduce the built-in defaults. Optional examples are commented.
+# A missing profile already gives these defaults. You can keep just the sections
+# you customize. --config selects a whole profile for that invocation.
+schema = 1
+
+[packages]
+# All four are fixed in RC2. Installers choose their vendor's default directory.
+provider = "winget"
+source = "winget"
+scope = "machine"
+architecture = "x64"
+
+[distribution]
+allowed = ["oracle", "temurin"]     # Unique supported vendors, at least one
+preference = ["oracle", "temurin"]  # Every allowed vendor once, in priority order
+uniqueness = "major"                # Or "vendor-major" for different vendors side by side
+replacement = "suggest"             # Or "preserve" to suppress migration suggestions
+
+[distribution.overrides]
+# Key by positive major. A vendor choice alone requests no installation or migration.
+# "21" = "temurin"
+
+[policy]
+patch = true                        # Patch eligible managed JDKs within their vendor and major
+retain_lts = true                   # Required. Keep a tracked LTS after the track advances
+ensure_lts = []                     # Example [17, 21] requests LTS majors during maintenance
+# feature_major = 27                # Optional start for one moving feature track
+# feature_vendor = "oracle"         # Optional initial vendor, after a per-major override
+retirement = "explicit"              # Or "never" to prohibit retirement
+
+[retention]
+eol_non_lts_days = 7                # Whole 24-hour days after both EOL and verified succession
+protected_majors = []               # Keep these majors eligible for patches, prevent retirement
+pinned_majors = []                  # Also block patches. Neither list requests an install
+
+[default]
+strategy = "highest"                # Or "highest-lts", "fixed", "manual"
+# major = 21                        # Required for "fixed"
+# vendor = "temurin"                # Optional vendor filter for "fixed"
+
+[environment]
+scope = "machine"                   # Fixed
+manage_java_home = true             # Point machine JAVA_HOME to the global alias
+manage_path = true                  # Place the global alias's bin first on machine PATH
+path_position = "first"             # Fixed
+
+[links]
+root = 'C:\Program Files\zhdpt\jdkm'  # Parent of the global alias, independent of JDK homes
+current = "current"                 # Global alias name
+vendor_directory = "latest"         # Alias directory under each vendor root
+vendor_current = "jdk-current"      # Per-vendor alias name
+major_pattern = "jdk-{major}"       # Exactly one {major} placeholder
+manage_vendor_current = true         # Manage each vendor's independent selection
+
+[maven]
+enabled = true                      # Allow Maven integration
+target = "user"                     # Or "installation" or "file"
+# home = 'C:\Tools\apache-maven'    # Optional Maven installation root
+# path = 'C:\Tools\toolchains.xml'  # Required for target = "file", writable as user
+ownership = "managed"               # Fixed. Only generated or adopted entries
+metadata = "extended"               # Or "minimal"
+auto_sync = true                    # Sync during repair and package integration
+backup = true                       # Required
+java8_label = "1.8"                 # Selector label for Java 8
+
+[maven.vendors]
+oracle = "Oracle Corporation"       # Maven selector for Oracle
+temurin = "Temurin"                 # Maven selector for Eclipse Adoptium
+
+[maven.metadata_fields]
+runtime_version = true              # Generate or refresh owned runtime.version if known
+runtime_name = true                 # Parsed only in RC2
+lts = true                          # Generate or refresh owned lts if known
+current = false                     # Parsed only in RC2
+env = false                         # Parsed only in RC2
+
+[automation]
+# Omission matters. Explicit false vetoes enrollment. True alone starts nothing.
+# enabled = false
+# Explicit mode caps enrollment. Omitting it lets the CLI choose, defaulting to patch.
+# mode = "patch"                    # "check", "patch", "maintain" or "full"
+
+[schedule]
+provider = "windows-task-scheduler" # Fixed
+frequency = "weekly"                # Or "daily" or "monthly"
+day = "saturday"                    # Weekly weekday or monthly quoted number "1" to "31"
+time = "03:00"                      # Local 24-hour time
+run_if_missed = true                # Ask Windows to catch up on a missed trigger
+
+[execution]
+# All three settings are fixed in RC2.
+when_in_use = "defer"               # Leave applications running
+on_failure = "stop"                 # Stop on execution failure
+allow_reboot = false                # Never reboot automatically
+
+[report]
+enabled = true                      # Record local maintenance history
+retention_days = 30                 # Resolved history only, independent of JDK overlap
+
+[network]
+mode = "system"                     # Or "direct" or "proxy"
+# url = "http://proxy.example:7890" # Required only for "proxy". No credentials

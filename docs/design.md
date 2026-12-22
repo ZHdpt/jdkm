@@ -1,6 +1,6 @@
 # zhdpt jdkm — Detailed design
 
-**Final v1.0 design · 20 December 2026 · See the [candidate guide](m6.md) for implementation status**
+**Windows design · D1–D11 accepted · [Delivery status](roadmap.md#lifecycle-delivery)**
 
 [Design decisions](../README.md#design-decisions) · [Development roadmap](roadmap.md) · [Self-review](roadmap.md#design-self-review)
 
@@ -21,7 +21,7 @@ A **major** is the Java feature number, such as 8 or 27. A **patch** here includ
 
 **Existing capabilities.** The workspace contained no application code. Reuse WinGet's package catalog, installer execution and verification, vendor-provided JDK `release` files and Oracle junctions. Use Windows Task Scheduler for optional scheduling. [Winget-AutoUpdate](https://github.com/Romanitho/Winget-AutoUpdate) already covers scheduled package upgrades. [DiamTek JVM](https://diamtek.github.io/Java-Version-Manager-Windows/docs/USAGE.html) is a useful reference for diagnostics and [mise](https://mise.jdx.dev/lang/java.html) for version selection. The work specific to this project is coordinating those changes with release support, durable paths and Maven.
 
-**Outside the first release.** No custom JDK download or extraction, dedicated vendor migration command, general Java uninstaller, JRE management, project shell hooks, GUI, resident daemon or Linux installer. The tool does not rewrite IDE settings, project POMs, service configurations or arbitrary Java registry records.
+**Outside the first release.** No custom JDK download or extraction, general removal of unmanaged Java products, JRE management, project shell hooks, GUI, resident daemon or Linux installer. The tool does not rewrite IDE settings, project POMs, service configurations or arbitrary Java registry records.
 
 ## Worked example
 
@@ -172,7 +172,7 @@ A restart takes precedence over partial completion. A schedule may report a new 
 
 Changing the priority list, an override or the uniqueness mode never removes a JDK. Switching back to `major` with two managed vendors creates a conflict that requires selecting which to keep. In `vendor-major` mode a request to install a second vendor is an addition. Commands targeting one installed product must disambiguate matching vendors. Bulk updates consider each independently.
 
-For the Oracle 21 catalog gap, v1.0 reports the lag and can suggest Temurin. It does not uninstall Oracle 21 or change vendor-specific paths. A dedicated, explicitly authorized migration workflow is deferred until after v1.0.
+For the Oracle 21 catalog gap, v1.0 reports the lag and can suggest Temurin. It does not uninstall Oracle 21 or change vendor-specific paths. Only an explicitly reviewed [vendor replacement](#managed-jdk-lifecycle) may switch a managed installation.
 
 ### Initial installation and retention
 
@@ -307,6 +307,42 @@ mode = "system"
 - **Paths and scope.** Resolve vendor defaults using the Windows Program Files location. Do not accept a custom JDK installation root or user package scope in v1.0. The `links.root` setting controls the global alias parent only. `maven.home` and `maven.path` locate toolchain files independently. Machine environment changes and user-scoped Maven writes have separate authorization.
 - **Storage.** Under `%ProgramData%\zhdpt\jdkm` keep administrator-controlled `config.toml`, versioned `state.json`, cached lifecycle evidence and per-run recovery records. Separate desired configuration, observed package ownership and disposable cache. Store user Maven ownership and backups in the target user's local application data. Missing or corrupt ownership data requires re-adoption. Never reconstruct permission to delete from a folder name.
 - **Network.** Support `system`, `proxy` with `network.url`, and `direct`. `--proxy URL` and `--no-proxy` are mutually exclusive. Apply the same selection to WinGet and vendor metadata queries. Reject embedded credentials and redact endpoints from reports. `--offline` prevents network use, allows local diagnostics and repairs to known verified paths, and blocks package operations or a new default choice without current evidence.
+
+## Managed JDK lifecycle
+
+**D7–D11 accepted.** This extension supersedes the original deferral of vendor migration. [RC2 behavior](configuration.md) remains the baseline for existing users. See the [roadmap](roadmap.md#lifecycle-delivery) for delivery and field evidence.
+
+### D7 · Requirements and ownership
+
+An installed JDK can be unmanaged or managed. A requirement is independent of both. Keep the profile sparse. `install` and `adopt` record verified ownership without changing TOML unless the user requests `--save`. For a single, unambiguous LTS, saving ensures a unique entry in `policy.ensure_lts` and the chosen vendor in `distribution.overrides`. Reject unrepresentable requests such as saving both vendors for one major. A feature track is an explicit user decision. Never infer a track from an incidental install. Removing a requirement preserves ownership and future patch eligibility.
+
+Show the affected settings in preview. Preserve comments, unrelated keys, UTF-8 and line endings. Restrict writes to the protected machine profile under the existing writer lock. Never write through a substituted profile, link or stale snapshot. Validate the proposed file, back up the original and replace atomically. Save only after the associated ownership change verifies. If a later step fails, report completed work, retain recovery evidence and never replay a package to repair a configuration edit. Changed profile bytes invalidate the task grant. Require reviewed re-enrollment and never silently widen authority.
+
+### D8 · Missing installations
+
+Classify a recorded product separately as verified, confirmed missing, changed or uncertain. Absence requires a complete scan, no matching registration, no original home or replacement identity and no unresolved installer. An unreadable registry, policy exclusion or different MSI cannot establish absence. Surface the same reasons in preview and execution, including the effect on other majors. Continue independent work only when every affected reference and transaction can be verified.
+
+`release N [--vendor V]` relinquishes ownership without uninstalling. Preserve working links and XML as unmanaged resources. Review dangling owned references separately. `restore N [--vendor V]` requests a supported same-vendor, same-major installer, then verifies and rebinds the resulting identity. Restoration can change the patch. A read-only command reports choices without prompts. Interactive maintenance offers restore, release, replacement or leave pending, with pending the safe default. A requirement that would reinstall a released product must be explicitly retained or withdrawn.
+
+Schema 1 adds optional `[reconciliation] missing = "prompt"`. With `defer` report only. With `restore`, only confirmed missing required products may be restored by approved maintenance. Unattended restoration requires fresh enrollment in `maintain` or `full` covering that explicit setting. A schedule never prompts, adopts a replacement or releases ownership.
+
+### D9 · Vendor replacement
+
+`replace N --from V --to W` migrates one managed installation. Installation and verification of the target precede any source removal. Permit temporary coexistence only for this pair. Reuse an eligible managed target or hold for adoption. Preserve the existing global default when unrelated. Review fixed choices, both vendor defaults, feature and retention obligations, temporary disk use, project selectors and external path risks. Migrate only owned Maven fields, preserve custom XML and verify both tools. Keep the old JDK on any failed prerequisite.
+
+With no profile or a vendor-neutral requirement, keep TOML unchanged. Show the minimum edits for a conflicting vendor override or vendor-specific fixed selection, including any saved default rule. Obtain separate approval. Never broaden allowed vendors, change global preference, override a protection or redirect the installer-owned Oracle link. Record intermediate phases and retain a resumable result if both products remain.
+
+### D10 · Explain decisions
+
+`config show` presents effective values and origins, including saved selection and automation limits. `config validate` checks syntax, constraints and inventory conflicts. `config init` offers a minimal reviewed profile. `config export` produces portable requirements for review without granting ownership or exporting private endpoints. `explain N` explains management, requirements, vendor choice, installed and available versions, support, pins, paths, toolchains, default, blockers and alternatives. Support local inspection and structured output without materializing state. Distinguish an unset automation key from an explicit limit.
+
+### D11 · Explicit uninstallation
+
+`uninstall N [--vendor V]` targets one verified managed product. Show the exact MSI, vendor, version, physical path, affected aliases, Maven entries, resulting defaults and configuration effects. Never infer the target from preference when ambiguous. An approved explicit uninstall can remove an LTS or shorten an overlap. Scheduled full mode retains only D2 retirement authority. Share exact WinGet qualification, idle checks, revalidation, survivor verification and recovery between removal workflows. Reject pins, protected products, unknown or unqualified identities, other account dependencies and unresolved references. No force switch.
+
+- Preserve a standalone preference or override. If a requirement would become unsatisfied, ask to remove it, keep it with a reinstall warning or cancel. Noninteractive callers must choose exactly one of `--remove-requirement` and `--keep-requirement` in that case. Keep requirements still fulfilled by a surviving vendor.
+- Verify and switch automatic defaults before removal. Resolve a fixed selection explicitly. Block manual references. Require explicit approval before clearing the last owned global settings. Safely remove obsolete owned vendor aliases and stop or replace an active feature track with approval. Never discard dependent transitions.
+- Review and journal the operation before staging. Recheck authority and identity at launch. Verify product absence and surviving integrations before publishing ownership and configuration. Restore reversible changes after a verified failure. A crash, unknown outcome or reboot request must prevent installer replay. Preserve evidence for the same account and report recovery steps.
 
 ## Rust design
 

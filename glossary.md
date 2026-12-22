@@ -37,6 +37,15 @@ These terms describe the [v1.0 design](docs/design.md). The [roadmap](docs/roadm
 | Published revision | The transaction ID made visible by the last machine manifest write. It selects a specific user record for each Windows security identifier (SID). Staged records do not grant ownership. |
 | Repair journal | A private record of integration preconditions, intended results and XML fingerprints. A later writer resolves an interrupted repair before starting new work. |
 | Configuration / state / journal | TOML describes desired behavior. Durable state records ownership and verified transitions. The journal records progress needed to recover an interrupted operation. |
+| Required JDK | A declared LTS requirement or applicable feature target. An installed product can be managed without being required. |
+| Save | Explicitly persist a supported installation requirement and vendor choice. A saved rule alone grants no ownership. |
+| Reconciliation | Compare durable ownership with observed products and resolve missing or changed installations after review. |
+| Confirmed missing | A previously managed installation whose registration and home are absent with complete evidence and no conflicting identity or pending operation. |
+| Release | Relinquish approved ownership without uninstalling the product. |
+| Restore | Reinstall a verified missing product from the same vendor and major and rebind verified resources. |
+| Replacement | Migrate one major to another vendor after verifying the successor and approving affected resources. |
+| Explicit uninstall | User-authorized removal of a specific managed installation, distinct from automated non-LTS retirement. |
+| Effective profile | Settings resolved from defaults, the selected TOML, a saved selection and applicable command options. |
 
 ## Paths and Maven
 

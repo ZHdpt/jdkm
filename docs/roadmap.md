@@ -1,6 +1,6 @@
 # zhdpt jdkm — Development roadmap
 
-**Final v1.0 roadmap · 20 December 2026 · M0–M2 complete · M3–M6 implemented · desktop qualification pending**
+**Windows roadmap · M0–M6 baseline · [M7–M11 lifecycle work](#lifecycle-delivery) · desktop qualification pending**
 
 [Design decisions](../README.md#design-decisions) · [Detailed design](design.md) · [Windows release matrix](#windows-release-matrix) · [Self-review](#design-self-review)
 
@@ -122,6 +122,20 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 **Candidate evidence.** [Operation and release notes](m6.md) cover the local build, supported scope and outstanding limitations. The initial M6 snapshot passed 154 Windows and 150 Ubuntu tests, including schedule definitions, all four permission levels, revocation, queue replacement, history redaction and expiry. The [RC1 field report](field-test.md#final-candidate) records the first patch recovery. The [RC2 report](qualification.md) covers the subsequent trials. Local packaging verifies both formats and every ZIP entry. No public release or desktop qualification is implied.
 
+## Lifecycle delivery
+
+[Accepted decisions D7–D11](design.md#managed-jdk-lifecycle) extend the RC2 baseline. Implement, review, test and commit each milestone separately. Preserve existing state and opt-in permissions. Report live qualification separately from fixture results.
+
+| Milestone | Acceptance examples | Status |
+| --- | --- | --- |
+| M7 · Configuration and visibility | Inspect effective settings and origins, validate, initialize, export, explain a major and save an explicit requirement. Exercise comments, redaction, concurrent edits and task invalidation. | Planned |
+| M8 · Release and restoration | Simulate externally removed Oracle 21, replacement MSI and incomplete evidence. Match preview to apply, review the requirement, release or restore without replay. Test prompt and unattended policy boundaries. | Planned |
+| M9 · Shared removal | Isolate exact targeting, approvals, integration staging and recoverable execution from D2 retirement decisions. Retain RC2 safeguards under failure, restart and re-entry. | Planned |
+| M10 · Explicit uninstall | Exercise one unambiguous managed target, pins, requirements, active track, fallback defaults, last JDK and shared references. No unattended expansion. | Planned |
+| M11 · Vendor replacement | Exercise Oracle 21 to Temurin 21 with preserved Oracle 27 default, minimum approved profile edits, owned Maven migration, failed successor, interruption and survivor checks. | Planned |
+
+**Deferred field evidence.** RC2 qualified only [two MSI products](qualification.md#qualified-products). Qualify additional tuples, especially Oracle 21, on disposable desktops before enabling their removal. Check real rollback and recovery, multiple accounts, scheduler re-enrollment and both OS families. Never infer removal coverage from successful patch installation.
+
 ## Windows release matrix
 
 The same release candidate must pass on both OS families. Windows 11 success cannot substitute for Windows 10 evidence. The rows below still require full qualification. The [initial field test](field-test.md) and [RC2 trials](qualification.md) record partial evidence from one Windows 11 guest. Use separate disposable x64 environments with snapshots for machine-changing tests.
@@ -179,6 +193,6 @@ Run formatting, linting, locked builds and tests locally and in CI where availab
 ## After Windows 1.0
 
 1. Qualify custom JDK installation roots, other architectures and additional Windows editions independently. Allow user scope only for a provider that can honor it.
-2. Evaluate an explicit vendor migration command with temporary coexistence, compatibility checks and recovery. Keep vendor changes under operator control.
+2. Extend vendor migration to additional qualified products and platforms.
 3. Prototype a Linux distribution using its native package manager, symlinks, environment, privileges and timer. Reuse the portable acceptance cases with platform-specific expectations.
 4. Consider WinGet publication of jdkm itself, an MSI, additional JDK distributions and Gradle. Defer runtime plugins until there is a demonstrated need.
