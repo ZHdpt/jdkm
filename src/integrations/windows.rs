@@ -251,6 +251,11 @@ impl Registry for Machine {
 /// Reconstruct a new user's environment without inheriting this shell's PATH.
 /// Only inspect executable locations. Never run any discovered Java binary.
 pub(super) fn user_path() -> Result<std::ffi::OsString, String> {
+    user_environment().map(|(path, _)| path)
+}
+
+pub(super) fn user_environment() -> Result<(std::ffi::OsString, Option<std::path::PathBuf>), String>
+{
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{
         Foundation::CloseHandle,
@@ -264,7 +269,7 @@ pub(super) fn user_path() -> Result<std::ffi::OsString, String> {
     let mut block = null_mut();
     // SAFETY: the current process token handle is accepted by userenv.
     // The resulting UTF-16 strings are NUL terminated with a final empty
-    // string. Copy only PATH before freeing this independently allocated block.
+    // string. Copy PATH and JAVA_HOME before freeing the allocated block.
     unsafe {
         if OpenProcessToken(
             GetCurrentProcess(),
@@ -282,6 +287,7 @@ pub(super) fn user_path() -> Result<std::ffi::OsString, String> {
         }
         let mut item = block.cast::<u16>();
         let mut result = None;
+        let mut home = None;
         while *item != 0 {
             let mut count = 0;
             while *item.add(count) != 0 {
@@ -292,11 +298,17 @@ pub(super) fn user_path() -> Result<std::ffi::OsString, String> {
                 String::from_utf16_lossy(prefix).eq_ignore_ascii_case("path=")
             }) {
                 result = Some(std::ffi::OsString::from_wide(&row[5..]));
-                break;
+            } else if row.get(..10).is_some_and(|prefix| {
+                String::from_utf16_lossy(prefix).eq_ignore_ascii_case("java_home=")
+            }) {
+                home = Some(std::ffi::OsString::from_wide(&row[10..]).into());
             }
             item = item.add(count + 1);
         }
         DestroyEnvironmentBlock(block);
-        result.ok_or_else(|| "Missing PATH in fresh user environment".into())
+        Ok((
+            result.ok_or("Missing PATH in fresh user environment")?,
+            home,
+        ))
     }
 }

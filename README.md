@@ -37,6 +37,14 @@ For missing installations, inspect `jdkm doctor --offline` first. Preview `jdkm 
 
 In RC3, `[reconciliation]` accepts `missing = "prompt"` (interactive maintenance), `"defer"` or `"restore"`. Automatic restoration needs one confirmed missing requirement, online evidence and approved maintenance. Only an explicit machine profile and fresh `maintain` or `full` enrollment can authorize scheduled restoration. A recovery takes a separate run. Unresolved identities block shared integration work across majors.
 
+### Uninstall a managed JDK
+
+Preview `jdkm uninstall 21 --vendor oracle`. Review the MSI, installation, affected aliases, Maven node and resulting defaults before adding `--apply`. An offline preview reports the missing online checks and exits with a hold. A verified uninstall removes the entire owned Maven node, including custom content on an adopted entry. It preserves unrelated XML and backs up the file. Review project files and other tools that use physical paths separately.
+
+If no surviving product satisfies the requirement, choose `--remove-requirement` to prevent reinstallation or `--keep-requirement` to allow it. An interactive apply can ask. Approve `--stop-track` separately for an active track. Use `default` to select a different fixed default first or review `--clear-default`. With survivors, clearing an affected fixed selection saves the highest-major rule. Clearing the last owned default also removes its global alias and managed environment settings. Manual references block removal.
+
+Uninstall is foreground only. Existing [exact WinGet qualifications](docs/qualification.md) still apply. Unsupported builds or product identities remain blocked, including Oracle 21. A failed or interrupted removal may require `jdkm repair --apply` from the original account. Recovery does not rerun the installer.
+
 ## Project documents
 
 | Document | What it covers |

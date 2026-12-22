@@ -70,6 +70,7 @@ fn invalid_inputs_exit_two_before_inspection() {
         &["doctor", "--apply", "--json"],
         &["history", "--apply", "--json"],
         &["restore", "21", "--offline", "--json"],
+        &["uninstall", "21", "--offline", "--apply", "--json"],
         &["release", "21", "--no-proxy", "--json"],
         &["history", "--last", "0", "--json"],
         &["schedule", "status", "--apply", "--json"],

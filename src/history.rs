@@ -60,7 +60,7 @@ impl From<&Action> for Item {
         Self {
             kind: match action.kind {
                 "install" | "update" | "retire" | "repair" | "remove" | "save" | "release"
-                | "restore" => action.kind,
+                | "restore" | "uninstall" => action.kind,
                 _ => "other",
             }
             .into(),
@@ -162,7 +162,7 @@ fn append_at(
     }
     let mode = match mode {
         "install" | "update" | "check" | "patch" | "maintain" | "full" | "repair" | "retire"
-        | "release" | "restore" => mode,
+        | "release" | "restore" | "uninstall" => mode,
         _ => return Err("Unknown maintenance mode".into()),
     };
     let (result, advice) = match report.exit_code {

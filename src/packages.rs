@@ -17,7 +17,11 @@ use crate::{
     winget::{Outcome, PackageOperation, Winget},
 };
 use serde::{Deserialize, Serialize};
+mod explicit;
 mod maintenance;
+mod uninstall;
+pub use explicit::Explicit;
+pub use uninstall::Options as Uninstall;
 mod removal;
 mod restore;
 mod retire;

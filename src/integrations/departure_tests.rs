@@ -32,7 +32,7 @@ fn switch_both_defaults_then_undo_without_touching_major_aliases() {
     let j = &s.jdks[1];
     let mut next = old.clone();
     next.machine.links.retain(|l| l.target != j.home);
-    let plan = Departure::prepare(&c, &s, (&old, &mut next), j, &support, false, &r).unwrap();
+    let mut plan = Departure::prepare(&c, &s, (&old, &mut next), j, &support, false, &r).unwrap();
     let survivor = &s.jdks[0];
     assert_eq!(next.machine.active, Some(key(survivor)));
     assert_eq!(next.machine.vendor_defaults, vec![key(survivor)]);
@@ -59,7 +59,7 @@ fn last_default_clear_preserves_raw_path_and_replays_staged_aliases() {
     let prepare =
         |clear| Departure::prepare(&c, &s, (&old, &mut old.clone()), j, &support, clear, &r);
     assert!(prepare(false).is_err());
-    let plan = prepare(true).unwrap();
+    let mut plan = prepare(true).unwrap();
     let bin = global.join("bin");
     assert!(plan.before_path(&[bin.clone(), bin]).is_err());
     plan.apply_to(&mut r).unwrap();
@@ -94,4 +94,87 @@ fn unsupported_candidate_unowned_or_manual_references_block_removal() {
         .links
         .retain(|l| l.path != c.links.root.join("current"));
     assert!(prepare(&c, &old, &support).is_err());
+}
+
+#[test]
+fn manual_transition_requires_approval_for_the_last_matching_fixed_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, mut s, mut old, r, support) = setup(tmp.path());
+    c.default.strategy = DefaultStrategy::Manual;
+    s.current.strategy = DefaultStrategy::Fixed;
+    s.current.fixed_major = Some(s.jdks[1].major);
+    let prepare = |s: &Snapshot, old: &Records, clear| {
+        let j = s.jdks.last().unwrap();
+        Departure::prepare(&c, s, (old, &mut old.clone()), j, &support, clear, &r)
+    };
+    assert!(prepare(&s, &old, true).is_err());
+    s.jdks.remove(0);
+    assert!(prepare(&s, &old, false).is_err());
+    s.current.fixed_vendor = Some("oracle".into());
+    assert!(prepare(&s, &old, true).is_err());
+    s.current.fixed_vendor = Some(s.jdks[0].vendor.clone());
+    assert!(prepare(&s, &old, true).is_ok());
+    s.current.strategy = DefaultStrategy::Manual;
+    assert!(prepare(&s, &old, true).is_err());
+    s.current.strategy = DefaultStrategy::Fixed;
+    old.machine.active = None;
+    assert!(prepare(&s, &old, true).is_err());
+}
+
+#[test]
+fn verify_protects_recreated_values_and_disappearing_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (c, mut s, old, mut r, support) = setup(tmp.path());
+    s.jdks.remove(0);
+    let j = &s.jdks[0];
+    let global = c.links.root.join("current");
+    let mut plan =
+        Departure::prepare(&c, &s, (&old, &mut old.clone()), j, &support, true, &r).unwrap();
+    plan.apply_to(&mut r).unwrap();
+    assert!(plan.after_environment(&[], None).is_ok());
+    for p in [&global, &j.alias, &j.home] {
+        assert!(plan.after_environment(&[], Some(p)).is_err());
+        assert!(plan.after_environment(&[p.join("bin")], None).is_err());
+    }
+    assert!(
+        plan.after_environment(&[PathBuf::from("%JAVA_HOME%/bin")], None)
+            .is_err()
+    );
+    let path = r.0.remove("Path").unwrap();
+    assert!(plan.check(&r, true).is_err());
+    r.0.insert("Path".into(), path);
+    let foreign = Value {
+        text: "another java".into(),
+        expand: false,
+    };
+    r.0.insert("JAVA_HOME".into(), foreign.clone());
+    assert!(plan.check(&r, false).is_err());
+    assert!(plan.check(&r, true).is_err());
+    assert!(plan.undo(&mut r).is_err());
+    assert_eq!(r.0["JAVA_HOME"], foreign);
+}
+
+#[test]
+fn replacement_link_with_identical_destination_is_not_ours_to_remove() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (c, s, old, mut r, support) = setup(tmp.path());
+    let mut plan = Departure::prepare(
+        &c,
+        &s,
+        (&old, &mut old.clone()),
+        &s.jdks[1],
+        &support,
+        false,
+        &r,
+    )
+    .unwrap();
+    plan.apply_to(&mut r).unwrap();
+    let journal: Departure = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    let link = &journal.changes.links[0];
+    platform::rename(&link.path, &link.path.with_file_name("separate")).unwrap();
+    platform::create(&link.path, link.kind, &link.raw).unwrap();
+    assert!(journal.check(&r, false).is_err());
+    assert!(journal.check(&r, true).is_err());
+    assert!(journal.undo(&mut r).is_err());
+    assert!(same_home(&link.path, &s.jdks[0].home));
 }

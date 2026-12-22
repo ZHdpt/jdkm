@@ -42,6 +42,7 @@ enum Phase {
     Removed,
     Rejected,
     Failed,
+    RollingBack,
     Restart(u64),
     Restored,
 }
@@ -220,7 +221,9 @@ pub(super) struct Request<'a> {
 
 impl Request<'_> {
     fn ready(&self, r: &Records, h: &Host, s: &Snapshot, staged: bool) -> Checked<()> {
-        if self.store.has_other_users()? || self.c.retention.pinned_majors.contains(&self.key.major)
+        if self.store.has_other_users()?
+            || self.c.retention.pinned_majors.contains(&self.key.major)
+            || self.c.retention.protected_majors.contains(&self.key.major)
         {
             return Err("A pinned or shared product cannot be removed".into());
         }
@@ -367,18 +370,21 @@ impl Request<'_> {
         };
         let journal = path(store);
         store::save(&journal, &op)?;
-        result.plan.actions.push(Action {
-            kind: self.kind,
-            target: op.key.clone(),
-            reason: self.reason.into(),
-            policy: self.policy,
-            from: Some(reg.version.clone()),
-            to: None,
-            outcome: "unverified",
-            depends_on: vec![],
-            path: Some(j.home.display().to_string()),
-        });
+        if self.adjustment.is_none() {
+            result.plan.actions.push(Action {
+                kind: self.kind,
+                target: op.key.clone(),
+                reason: self.reason.into(),
+                policy: self.policy,
+                from: Some(reg.version.clone()),
+                to: None,
+                outcome: "unverified",
+                depends_on: vec![],
+                path: Some(j.home.display().to_string()),
+            });
+        }
         let row = result.plan.actions.last_mut().unwrap();
+        row.outcome = "unverified";
         let action = PackageOperation::Remove {
             key: op.key.clone(),
             product_code: op.code.clone(),
@@ -389,7 +395,7 @@ impl Request<'_> {
         let mut staged = records.clone();
         staged.replace_entries(c, op.next.entries(c).to_vec());
         let mut stage = || -> Checked<()> {
-            if let Some(state) = &op.staged {
+            if let Some(state) = &mut op.staged {
                 state.defaults.stage()?;
                 state.defaults.verify()?;
                 staged.machine.active = op.next.machine.active.clone();
@@ -441,7 +447,11 @@ impl Request<'_> {
         match outcome {
             Ok(Outcome::Success) => {
                 recover(store, self.writer, c)?;
-                row.outcome = "retired";
+                row.outcome = if self.adjustment.is_some() {
+                    "verified"
+                } else {
+                    "retired"
+                };
                 Ok(())
             }
             Ok(Outcome::Restart) => {
@@ -498,7 +508,35 @@ fn intact(s: &Snapshot, k: &Key, code: &str, home: &std::path::Path) -> Checked<
     Ok(())
 }
 
+fn verify_maven(s: &Snapshot) -> Checked<()> {
+    if s.diagnostics.iter().any(|d| {
+        matches!(
+            d.code.as_str(),
+            "maven.ownership_conflict"
+                | "maven.read"
+                | "maven.invalid_xml"
+                | "maven.nonlocal"
+                | "maven.scope_unavailable"
+                | "maven.ambiguous_home"
+                | "maven.target_unknown"
+        )
+    }) {
+        return Err(
+            "Resolve unreadable or conflicting Maven references before completing recovery".into(),
+        );
+    }
+    Ok(())
+}
+
 fn verify_cleanup(s: &Snapshot, home: &std::path::Path, alias: &std::path::Path) -> Checked<()> {
+    verify_maven(s)?;
+    if [&s.current.machine_java_home, &s.current.user_java_home]
+        .into_iter()
+        .flatten()
+        .any(|p| same_path(p, home) || same_path(p, alias))
+    {
+        return Err("JAVA_HOME still references the removed installation".into());
+    }
     // Oracle owns its junction. Never try to remove a surviving link
     // ourselves or replay removal of an alias recreated after a crash.
     if !matches!(alias.symlink_metadata(),
@@ -516,12 +554,25 @@ fn verify_cleanup(s: &Snapshot, home: &std::path::Path, alias: &std::path::Path)
 }
 
 impl Journal {
+    /// A failed installer can have changed the staged environment. Restore it
+    /// once before rolling back defaults. A retry must never write those staged
+    /// settings over a partially or completely restored original default.
+    fn recover_environment(
+        &mut self,
+        journal: &std::path::Path,
+        restore: impl FnOnce(&OriginalEnvironment) -> Checked<()>,
+    ) -> Checked<()> {
+        if self.phase == Phase::Failed {
+            restore(&self.environment)?;
+            self.phase = Phase::RollingBack;
+            store::save(journal, self)?;
+        }
+        Ok(())
+    }
+
     fn verify_survivors(&self, s: &Snapshot) -> Checked<()> {
-        if survivors(s, &self.key)? != self.survivors
-            || s.diagnostics
-                .iter()
-                .any(|d| d.code == "maven.ownership_conflict")
-        {
+        verify_maven(s)?;
+        if survivors(s, &self.key)? != self.survivors {
             return Err(
                 "Inspect changed surviving installations, aliases and Maven entries".into(),
             );
@@ -533,9 +584,10 @@ impl Journal {
         let h = host::capture()?;
         let s = self.next.observe(c, &h);
         if target(&s, &self.key)?.is_some()
-            || h.registrations
-                .iter()
-                .any(|p| p.product_code.eq_ignore_ascii_case(&self.code))
+            || h.registrations.iter().any(|p| {
+                p.product_code.eq_ignore_ascii_case(&self.code)
+                    || same_path(&p.location, &self.home)
+            })
             || !matches!(self.home.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         {
             return Err("Removal was not verified. Review the remaining product.".into());
@@ -566,10 +618,15 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
         Phase::Launching => {
             return Err("Unconfirmed uninstall. Inspect installer status and retained backups. No action replayed.".into());
         }
-        Phase::Staging | Phase::Rejected | Phase::Failed => {
+        Phase::Staging | Phase::Rejected | Phase::Failed | Phase::RollingBack => {
             let original = Records::decode(&view)?;
             let s = original.observe(c, &host::capture()?);
             intact(&s, &op.key, &op.code, &op.home)?;
+            platform::managed_home(&op.home)?;
+            op.recover_environment(&journal, integrations::restore_environment)?;
+            if let Some(staged) = &op.staged {
+                staged.defaults.rollback()?;
+            }
             if let Some(xml) = &op.xml {
                 if op.installation {
                     let file = original
@@ -582,20 +639,17 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
                 }
                 xml_access(store, op.installation, |dir| xml.undo(dir))?;
             }
-            if op.phase == Phase::Failed {
-                integrations::restore_environment(&op.environment)?;
+            let verified = original.observe(c, &host::capture()?);
+            intact(&verified, &op.key, &op.code, &op.home)?;
+            verify_maven(&verified)?;
+            let baseline = op
+                .staged
+                .as_ref()
+                .map_or(&op.survivors, |staged| &staged.original);
+            if &survivors(&verified, &op.key)? != baseline {
+                return Err("Inspect surviving installations after rollback".into());
             }
-            if let Some(staged) = &op.staged {
-                staged.defaults.rollback()?;
-                let verified = original.observe(c, &host::capture()?);
-                intact(&verified, &op.key, &op.code, &op.home)?;
-                if survivors(&verified, &op.key)? != staged.original {
-                    return Err("Inspect surviving installations after rollback".into());
-                }
-            } else if op.phase == Phase::Failed {
-                let verified = original.observe(c, &host::capture()?);
-                intact(&verified, &op.key, &op.code, &op.home)?;
-                op.verify_survivors(&verified)?;
+            if original.machine.active.is_some() {
                 verify_default(c, &original, &verified, None)?;
             }
         }

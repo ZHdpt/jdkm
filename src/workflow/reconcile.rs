@@ -125,6 +125,7 @@ pub(super) fn scheduled(
 pub(crate) fn intercept(cli: &Cli, c: &Config, command: &Command) -> Option<ResultCode> {
     match command {
         Command::Release(d) => Some(direct(cli, c, &d.target, Some(d), None)),
+        Command::Uninstall(d) => Some(dispose(cli, c, d)),
         Command::Restore(t) => Some(direct(cli, c, t, None, None)),
         Command::Preview(preview::Request::Maintain { retire: false })
             if !cli.offline
@@ -139,6 +140,74 @@ pub(crate) fn intercept(cli: &Cli, c: &Config, command: &Command) -> Option<Resu
         }
         _ => None,
     }
+}
+
+fn dispose(cli: &Cli, c: &Config, d: &Decision) -> ResultCode {
+    if cli.config.is_some() || cli.apply && cli.offline {
+        return Err(invalid(
+            "Use the machine profile. Applying removal requires online verification.".into(),
+        ));
+    }
+    let op = "uninstall";
+    let ctx = Context {
+        cli,
+        profile: c.clone(),
+        store: ownership::live_store().map_err(blocked)?,
+        operation: op,
+    };
+    let network = c
+        .network
+        .route(cli.proxy.as_deref(), cli.no_proxy)
+        .map_err(invalid)?;
+    let before = crate::profile_bytes().map_err(blocked)?;
+    let view = ctx.store.read().map_err(blocked)?;
+    let r = Records::decode(&view).map_err(blocked)?;
+    let k = d.target.resolve(&r)?;
+    let o = packages::Uninstall {
+        requirement: d.requirement(cli, c, &r, &k)?,
+        clear_default: d.clear_default,
+        stop_track: d.stop_track,
+    };
+    let lock = if cli.apply {
+        Some(ctx.lock(&host::capture().map_err(blocked)?)?)
+    } else {
+        None
+    };
+    if ctx.store.read().map_err(blocked)? != view
+        || crate::profile_bytes().map_err(blocked)? != before
+    {
+        return Err(blocked("State changed. Review the operation again.".into()));
+    }
+    let review = |details: &str| {
+        if !interactive(cli) {
+            return Ok(true);
+        }
+        let answer = ask(&format!("{details}\nProceed with {op}? [y/N]")).map_err(|(_, e)| e)?;
+        Ok(matches!(answer.as_str(), "yes" | "y"))
+    };
+    let request = packages::Explicit {
+        store: &ctx.store,
+        writer: lock.as_ref(),
+        profile: c,
+        before: &before,
+        network: &network,
+        offline: cli.offline,
+        key: &k,
+        review: &review,
+    };
+    let outcome = request.uninstall(&o);
+    let report = ctx.finish(
+        lock.as_ref(),
+        op,
+        if cli.offline {
+            "offline"
+        } else {
+            &network.mode
+        },
+        None,
+        outcome,
+    )?;
+    write_report(cli, report)
 }
 
 fn maintenance(cli: &Cli, c: &Config) -> Result<Option<ResultCode>, Failure> {

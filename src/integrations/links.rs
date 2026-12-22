@@ -73,6 +73,8 @@ pub(super) struct Edit {
     prior: Option<(OwnedLink, Id)>,
     next: OwnedLink,
     destination: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published: Option<Id>,
     nonce: u64,
 }
 
@@ -128,6 +130,7 @@ impl Changes {
             prior,
             next: next.clone(),
             destination: directory(home)?,
+            published: None,
             nonce: RandomState::new().hash_one(path),
         };
         edit.preflight()?;
@@ -216,8 +219,28 @@ impl Edit {
         Ok(())
     }
 
+    // Removal has a second durable checkpoint after publishing defaults.
+    // Bind the actual alias as well as its destination across the installer.
+    pub(super) fn bind_published(&mut self) -> Result<(), String> {
+        self.published = Some(platform::id(&self.next.path).map_err(err)?);
+        self.verify()
+    }
+
+    fn check_identity(&self) -> Result<(), String> {
+        if let Some(expected) = self.published
+            && platform::id(&self.next.path).map_err(err)? != expected
+        {
+            return Err(format!(
+                "Staged alias replaced at {}",
+                self.next.path.display()
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn verify(&self) -> Result<(), String> {
         self.validate_parent()?;
+        self.check_identity()?;
         if !matches(&self.next.path, &self.next)?
             || !same_home(&self.next.path, &self.next.target)
             || directory(&self.next.target)? != self.destination
@@ -242,6 +265,9 @@ impl Edit {
         if let Some((previous, _)) = &self.prior {
             if matches(path, previous)? {
                 return Ok(());
+            }
+            if current.is_some() {
+                self.check_identity()?;
             }
             if inspect(&old)?.is_some() {
                 self.prior_matches(&old)?;

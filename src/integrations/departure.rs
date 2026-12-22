@@ -70,6 +70,15 @@ impl Departure {
             removed: vec![j.alias.clone()],
         };
         let survivors = || s.jdks.iter().filter(|p| p.managed && key(p) != source);
+        let clearing_fixed = active
+            && clear_last
+            && survivors().next().is_none()
+            && s.current.strategy == DefaultStrategy::Fixed
+            && s.current.fixed_major == Some(j.major)
+            && s.current
+                .fixed_vendor
+                .as_ref()
+                .is_none_or(|v| v == &j.vendor);
         let eligible = || survivors().filter(|p| support.lines.contains_key(&key(p)));
         let known = |p: &Jdk| {
             support.known(p) && p.alias_valid && c.distribution.allowed.contains(&p.vendor)
@@ -120,7 +129,7 @@ impl Departure {
                 || !same_path(&link.target, &j.home)
                 || !same_home(path, &j.home)
                 || same_path(path, &j.alias)
-                || (system && c.default.strategy == DefaultStrategy::Manual)
+                || (system && c.default.strategy == DefaultStrategy::Manual && !clearing_fixed)
                 || (!system && !c.links.manage_vendor_current)
             {
                 return Err(format!(
@@ -278,7 +287,7 @@ impl Departure {
         Ok(())
     }
 
-    pub fn stage(&self) -> Result<(), String> {
+    pub fn stage(&mut self) -> Result<(), String> {
         if !cfg!(windows) {
             return Err("Live default changes require Windows".into());
         }
@@ -288,8 +297,11 @@ impl Departure {
         self.verify()
     }
 
-    fn apply_to(&self, reg: &mut dyn Registry) -> Result<(), String> {
+    fn apply_to(&mut self, reg: &mut dyn Registry) -> Result<(), String> {
         execute(&self.changes, reg)?;
+        for edit in &mut self.changes.edits {
+            edit.bind_published()?;
+        }
         for alias in &self.obsolete {
             alias.hold()?;
         }
@@ -315,15 +327,51 @@ impl Departure {
 
     pub fn verify(&self) -> Result<(), String> {
         self.check(&platform::Machine, false)?;
+        self.verify_environment()
+    }
+
+    fn verify_environment(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let (path, home) = windows::user_environment()?;
+            self.after_environment(
+                &std::env::split_paths(&path).collect::<Vec<_>>(),
+                home.as_deref(),
+            )
+        }
+        #[cfg(not(windows))]
+        Err("Live default verification requires Windows".into())
+    }
+
+    #[cfg(any(windows, test))]
+    fn after_environment(&self, dirs: &[PathBuf], home: Option<&Path>) -> Result<(), String> {
         // A missing alias cannot be resolved physically. Check its name in
         // the newly constructed environment as well, including user entries.
-        #[cfg(windows)]
-        if std::env::split_paths(&windows::user_path()?)
-            .any(|dir| self.removed.iter().any(|p| same_path(&dir, &p.join("bin"))))
-        {
-            return Err("Fresh user PATH includes a disappearing alias".into());
+        for gone in self.removed.iter().chain([&self.source]) {
+            if home.is_some_and(|p| same_path(p, gone) || same_home(p, gone)) {
+                return Err("Fresh user JAVA_HOME still references the departing JDK".into());
+            }
+            let bin = gone.join("bin");
+            if dirs
+                .iter()
+                .any(|p| same_path(p, &bin) || same_home(p, &bin))
+            {
+                return Err("Fresh user PATH still references the departing JDK".into());
+            }
         }
-        verify_retirement_path(self.changes.verify_path.as_deref(), Some(&self.source))
+        if self.changes.settings.iter().any(|s| s.name == "JAVA_HOME")
+            && dirs.iter().any(|dir| {
+                dir.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("%java_home%")
+            })
+        {
+            return Err("Fresh user PATH still depends on the removed JAVA_HOME".into());
+        }
+        if let Some(selected) = &self.changes.verify_path {
+            verify_commands(selected, dirs)?;
+        }
+        Ok(())
     }
 
     pub fn rollback(&self) -> Result<(), String> {
@@ -346,6 +394,7 @@ impl Departure {
             return Err("Live default cleanup requires Windows".into());
         }
         self.check(&platform::Machine, true)?;
+        self.verify_environment()?;
         for alias in &self.obsolete {
             alias.finish()?;
         }

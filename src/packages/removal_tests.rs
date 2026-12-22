@@ -69,6 +69,25 @@ fn survivor_check_includes_unmanaged_products_and_current_aliases() {
     assert!(verify_cleanup(&s, &j.home, &j.alias).is_err());
     s.maven.entries.retain(|row| row.home != j.alias);
     verify_cleanup(&s, &j.home, &j.alias).unwrap();
+    // No owned XML journal may exist for the target. Unreadable scopes or
+    // stale JAVA_HOME references still prevent declaring recovery complete.
+    for code in [
+        "maven.invalid_xml",
+        "maven.read",
+        "maven.scope_unavailable",
+        "maven.ownership_conflict",
+    ] {
+        s.diagnostics
+            .push(crate::Diagnostic::warning(code, "fixture"));
+        assert!(verify_cleanup(&s, &j.home, &j.alias).is_err());
+        s.diagnostics.pop();
+    }
+    s.current.user_java_home = Some(j.alias.clone());
+    assert!(verify_cleanup(&s, &j.home, &j.alias).is_err());
+    s.current.user_java_home = None;
+    s.current.machine_java_home = Some(j.home.clone());
+    assert!(verify_cleanup(&s, &j.home, &j.alias).is_err());
+    s.current.machine_java_home = None;
     assert_eq!(survivors(&s, &k).unwrap(), baseline);
     let oracle = s
         .current
@@ -159,22 +178,12 @@ fn rollback_needs_the_original_home_and_version_even_if_the_guid_is_unchanged() 
     assert!(intact(&changed, &k, guid, &j.home).is_err());
 }
 
-#[test]
-fn a_lost_result_stays_pending_across_repeated_recovery_attempts() {
-    assert_eq!(phase_after(&Err("refused".into()), 70), Phase::Rejected);
-    assert_eq!(
-        phase_after(&Ok(Outcome::Failed("error".into())), 70),
-        Phase::Failed
-    );
-    assert_eq!(phase_after(&Ok(Outcome::Restart), 70), Phase::Restart(70));
-    assert_eq!(phase_after(&Ok(Outcome::Success), 70), Phase::Removed);
-    let temp = tempfile::tempdir().unwrap();
+fn recorded(temp: &tempfile::TempDir, phase: Phase) -> (Store, Journal) {
     let store = Store {
         machine: temp.path().join("machine"),
         user: temp.path().join("user"),
         sid: "fixture".into(),
     };
-    let writer = store.lock().unwrap();
     let op = Journal {
         sid: store.sid.clone(),
         base: None,
@@ -189,8 +198,50 @@ fn a_lost_result_stays_pending_across_repeated_recovery_attempts() {
         xml: None,
         installation: false,
         environment: serde_json::from_str(r#"{"path":null,"home":null}"#).unwrap(),
-        phase: phase_after(&Ok(Outcome::Indeterminate("timeout".into())), 70),
+        phase,
     };
+    (store, op)
+}
+
+#[test]
+fn failure_rollback_never_reapplies_staged_defaults_after_interruption() {
+    let temp = tempfile::tempdir().unwrap();
+    let (store, mut op) = recorded(&temp, Phase::Failed);
+    let _writer = store.lock().unwrap();
+    let journal = path(&store);
+    store::save(&journal, &op).unwrap();
+    assert!(
+        op.recover_environment(&journal, |_| Err("Concurrent setting edit".into()))
+            .is_err()
+    );
+    let load = || store::load::<Journal>(&journal).unwrap().unwrap();
+    assert_eq!(load().phase, Phase::Failed);
+    op.recover_environment(&journal, |_| Ok(())).unwrap();
+    let mut resumed = load();
+    assert_eq!(resumed.phase, Phase::RollingBack);
+    for phase in [Phase::RollingBack, Phase::Rejected, Phase::Staging] {
+        resumed.phase = phase;
+        resumed
+            .recover_environment(&journal, |_| panic!("must preserve the original default"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_lost_result_stays_pending_across_repeated_recovery_attempts() {
+    assert_eq!(phase_after(&Err("refused".into()), 70), Phase::Rejected);
+    assert_eq!(
+        phase_after(&Ok(Outcome::Failed("error".into())), 70),
+        Phase::Failed
+    );
+    assert_eq!(phase_after(&Ok(Outcome::Restart), 70), Phase::Restart(70));
+    assert_eq!(phase_after(&Ok(Outcome::Success), 70), Phase::Removed);
+    let temp = tempfile::tempdir().unwrap();
+    let (store, op) = recorded(
+        &temp,
+        phase_after(&Ok(Outcome::Indeterminate("timeout".into())), 70),
+    );
+    let writer = store.lock().unwrap();
     assert_eq!(op.phase, Phase::Launching);
     let file = path(&store);
     store::save(&file, &op).unwrap();
