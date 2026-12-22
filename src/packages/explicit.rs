@@ -4,6 +4,31 @@ use super::*;
 use crate::{Diagnostic, plan::Action, profile, release::Requirement};
 mod replacement;
 
+fn jdk_name(k: &Key) -> String {
+    let vendor = match k.vendor.as_str() {
+        "oracle" => "Oracle",
+        "temurin" => "Temurin",
+        other => other,
+    };
+    format!("{vendor} {}", k.major)
+}
+
+fn removal_prompt(from: &Key, to: Option<&Key>, installed: bool, details: &str) -> String {
+    let source = jdk_name(from);
+    match to {
+        Some(to) => {
+            let stage = if installed { "Step 2 of 2    " } else { "" };
+            let destination = jdk_name(to);
+            format!(
+                "\n{stage}Switch to {destination} and remove {source}\n\n{details}\n\n\
+                Declining leaves both JDKs installed.\n\
+                Switch to {destination} and uninstall {source}?"
+            )
+        }
+        None => format!("\n{details}\n\nUninstall {source}?"),
+    }
+}
+
 pub struct Explicit<'a> {
     pub store: &'a Store,
     pub writer: Option<&'a Writer<'a>>,
@@ -77,17 +102,21 @@ impl Explicit<'_> {
             .ok_or("No verified owned product. Review doctor --offline, release or restore.")?;
         let reg = j.registration.as_ref().ok_or("Missing MSI registration")?;
         let mut detail = format!(
-            "Remove {} {} v{} (MSI {}) via Windows Installer at {}. Major alias {} ({}).",
-            j.vendor,
-            j.major,
+            "Remove          {} via Windows Installer\n\
+             MSI version     {}\n\
+             Product code    {}\n\
+             Old home        {}\n\
+             Major alias     {}\n\
+             Alias handling  {}",
+            jdk_name(self.key),
             reg.version,
             reg.product_code,
             j.home.display(),
             j.alias.display(),
             if j.vendor == "oracle" {
-                "installer-owned"
+                "Managed by the Oracle installer"
             } else {
-                "verify and remove after uninstall"
+                "Verify and remove after uninstall"
             }
         );
         for row in r
@@ -96,7 +125,7 @@ impl Explicit<'_> {
             .filter(|p| p.vendor == j.vendor && p.major == j.major)
         {
             detail.push_str(&format!(
-                " Affected {} Maven entry in {}.",
+                "\nMaven ({})    {}",
                 row.scope,
                 row.file.display()
             ));
@@ -107,7 +136,7 @@ impl Explicit<'_> {
             .iter()
             .filter(|l| same_path(&l.target, &j.home) && !same_path(&l.path, &j.alias))
         {
-            detail.push_str(&format!(" Review {}.", alias.path.display()));
+            detail.push_str(&format!("\nAffected alias  {}", alias.path.display()));
         }
         report.plan.actions.push(Action {
             kind,
@@ -218,9 +247,7 @@ impl Explicit<'_> {
                 "Re-enroll any existing schedule after the profile changes.",
             ));
         } else {
-            proposal
-                .details
-                .push("Keep the machine profile unchanged.".into())
+            proposal.details.push("Profile         Unchanged".into())
         }
         if records
             .entries(&c)
@@ -244,7 +271,7 @@ impl Explicit<'_> {
             };
             proposal
                 .details
-                .push(format!("Back up {} and {action}.", edit.file.display()));
+                .push(format!("Maven           Back up the file and {action}."));
             proposal.details.extend(edit.warnings);
         }
         let index = report
@@ -256,8 +283,8 @@ impl Explicit<'_> {
         let append = |report: &mut Report, details: &[String]| {
             if !details.is_empty() {
                 let text = &mut report.plan.actions[index].reason;
-                text.push(' ');
-                text.push_str(&details.join(" "));
+                text.push('\n');
+                text.push_str(&details.join("\n"));
             }
         };
         append(report, &proposal.details);
@@ -296,16 +323,20 @@ impl Explicit<'_> {
         append(report, &defaults.actions);
         let m = &proposal.next.machine;
         report.plan.projected_default = m.active.clone();
-        let names = m
-            .vendor_defaults
-            .iter()
-            .map(|k| format!("{} {}", k.vendor, k.major))
-            .collect::<Vec<_>>();
+        let names = m.vendor_defaults.iter().map(jdk_name).collect::<Vec<_>>();
         append(
             report,
             &[format!(
-                "Resulting managed vendor defaults [{}].",
-                names.join(", ")
+                "Vendor defaults {}\nGlobal default  {}",
+                if names.is_empty() {
+                    "None".to_owned()
+                } else {
+                    names.join(", ")
+                },
+                m.active
+                    .as_ref()
+                    .map(jdk_name)
+                    .unwrap_or_else(|| "No managed selection".into())
             )],
         );
         if !report.plan.blockers.is_empty() {
@@ -320,6 +351,10 @@ impl Explicit<'_> {
             return Ok(());
         };
         let description = report.plan.actions[index].reason.clone();
+        let installed = proposal
+            .replacement
+            .as_ref()
+            .is_some_and(|to| report.products.iter().any(|p| &p.key == to));
         let action = report.plan.actions[index].kind;
         let authorize = || {
             change.check(self.store)?;
@@ -329,8 +364,11 @@ impl Explicit<'_> {
             Ok(())
         };
         let approval = |_: &str, _: &Snapshot| {
-            if (self.review)(&description)? {
+            let prompt = removal_prompt(k, proposal.replacement.as_ref(), installed, &description);
+            if (self.review)(&prompt)? {
                 Ok(())
+            } else if proposal.replacement.is_some() {
+                Err("Switch cancelled. Both JDKs remain installed.".into())
             } else {
                 Err("Cancelled before staging".into())
             }

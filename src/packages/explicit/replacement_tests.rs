@@ -67,12 +67,29 @@ fn oracle_21_preview_preserves_27_and_does_not_install_or_edit_on_hold() {
         assert_eq!(report.plan.projected_default.as_ref(), Some(&active));
         let reason = &report.plan.actions[0].reason;
         for detail in [
-            "Preserve global oracle 27",
-            "Migrate the owned Maven vendor",
+            "Oracle 27 (unchanged)",
+            "Oracle Corporation -> Temurin",
             "EclipseAdoptium.Temurin.21.JDK",
             "candidate 21",
         ] {
             assert!(reason.contains(detail), "{reason}");
+        }
+        for label in [
+            "MSI version",
+            "Product code",
+            "Old home",
+            "Major alias",
+            "Maven vendor",
+            "Global default",
+        ] {
+            assert_eq!(
+                reason
+                    .lines()
+                    .filter(|line| line.starts_with(label))
+                    .count(),
+                1,
+                "{reason}"
+            );
         }
         assert_eq!(
             report
@@ -87,6 +104,28 @@ fn oracle_21_preview_preserves_27_and_does_not_install_or_edit_on_hold() {
         assert_eq!(profile.exists(), !raw.is_empty());
         assert_eq!(fs::read(&xml).unwrap(), original);
     }
+}
+
+#[test]
+fn confirmation_text_distinguishes_install_switch_and_resume() {
+    let from = Key::new(21, "oracle");
+    let to = Key::new(21, "temurin");
+    let package = "Package         EclipseAdoptium.Temurin.21.JDK\nRuntime         21.0.13.1+2";
+    let install = install_prompt(&from, &to, package);
+    assert!(install.contains("Step 1 of 2"));
+    assert!(install.contains("Oracle 21 stays installed"));
+    assert!(install.ends_with("Install and verify Temurin 21?"));
+    let source = "Verified        Temurin 21\nOld home        C:\\Program Files\\Java\\jdk-21.0.12";
+    let switch = removal_prompt(&from, Some(&to), true, source);
+    assert!(switch.contains("Step 2 of 2"));
+    assert!(switch.contains("Declining leaves both JDKs installed."));
+    assert!(switch.ends_with("Switch to Temurin 21 and uninstall Oracle 21?"));
+    let resume = removal_prompt(&from, Some(&to), false, source);
+    assert!(!resume.contains("of 2"));
+    assert!(resume.contains("Switch to Temurin 21 and uninstall Oracle 21?"));
+    let uninstall = removal_prompt(&from, None, false, source);
+    assert!(uninstall.ends_with("Uninstall Oracle 21?"));
+    assert!(!uninstall.contains("both JDKs"));
 }
 
 #[test]

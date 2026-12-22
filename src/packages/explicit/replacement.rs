@@ -83,6 +83,16 @@ fn check_maven(c: &Config, source: &Source, from: &Key, to: &Key) -> Checked<()>
     Ok(())
 }
 
+fn install_prompt(from: &Key, to: &Key, details: &str) -> String {
+    let source = jdk_name(from);
+    let destination = jdk_name(to);
+    format!(
+        "\nStep 1 of 2    Install {destination}\n\n{details}\n\n\
+        {source} stays installed. You will be asked again before removal.\n\
+        Install and verify {destination}?"
+    )
+}
+
 impl Explicit<'_> {
     pub fn replace(&self, to: &Key, sync_config: bool) -> Checked<Report> {
         let mut report = Report::default();
@@ -116,10 +126,6 @@ impl Explicit<'_> {
         let plan = &mut report.plan;
         let active = original.machine.active.as_ref();
         plan.projected_default = active.map(|k| if k == from { to.clone() } else { k.clone() });
-        let mut details = migration.details;
-        if !change.changed() {
-            details.push("Keep the machine profile unchanged.".into())
-        }
         if migration.approval && !sync_config {
             plan.blockers.push(
                 "Review the affected vendor settings. Approve them separately with --sync-config."
@@ -129,27 +135,34 @@ impl Explicit<'_> {
         let id = to.id()?;
         let introduction = if let Some(j) = destination {
             format!(
-                "Reuse and verify {id} {} at {}.",
+                "Reuse           {id} {}\nHome            {}",
                 j.version,
                 j.home.display()
             )
         } else {
-            format!(
-                "Install and verify {id} alongside the source first. Allow disk space for both JDKs."
-            )
+            format!("Install first   {id}\nAllow disk space for both JDKs.")
         };
         let row = plan.actions.first_mut().ok_or("Missing source review")?;
-        row.reason = format!(
-            "{introduction} After verification, {} {}",
-            row.reason.replacen("Remove ", "remove ", 1),
-            details.join(" ")
-        );
-        row.depends_on.push(format!(
-            "Verified target {id}, both java and javac, supported defaults and exact source removal"
-        ));
+        let source_details = row.reason.clone();
+        let maven_change = original
+            .entries(c)
+            .iter()
+            .any(|r| r.major == from.major && r.vendor == from.vendor)
+            .then(|| {
+                format!(
+                    "Maven vendor    {} -> {}\nMaven home      Use the new JDK alias",
+                    c.maven.vendors[&from.vendor], c.maven.vendors[&to.vendor]
+                )
+            });
+        let mut preview = vec![source_details.clone()];
+        preview.extend(migration.details);
+        if !change.changed() {
+            preview.push("Profile         Unchanged".into())
+        }
+        preview.extend(maven_change.iter().cloned());
         let m = &original.machine;
-        for vendor in [&from.vendor, &to.vendor] {
-            if c.links.manage_vendor_current {
+        if c.links.manage_vendor_current {
+            for vendor in [&from.vendor, &to.vendor] {
                 let expected = source
                     .scan
                     .jdks
@@ -162,26 +175,28 @@ impl Explicit<'_> {
                     || "remove obsolete alias".into(),
                     |n| format!("candidate {n}"),
                 );
-                row.reason.push_str(&format!(
-                    " {vendor} vendor default pending support check ({hint})."
+                preview.push(format!(
+                    "Vendor default  {vendor} ({hint}, pending support check)"
                 ));
             }
         }
-        if let Some(k) = active.filter(|k| **k != *from) {
-            row.reason
-                .push_str(&format!(" Preserve global {} {}.", k.vendor, k.major));
+        if let Some(k) = &plan.projected_default {
+            let status = if active == Some(k) {
+                "unchanged"
+            } else {
+                "projected"
+            };
+            preview.push(format!("Global default  {} ({status})", jdk_name(k)));
         }
-        if original
-            .entries(c)
-            .iter()
-            .any(|r| r.major == from.major && r.vendor == from.vendor)
-        {
-            row.reason.push_str(&format!(
-                " Migrate the owned Maven vendor '{}' to '{}' and update its JDK home.",
-                c.maven.vendors[&from.vendor], c.maven.vendors[&to.vendor]
-            ));
-        }
-        plan.warnings.push(Diagnostic::warning("replace.external","Review vendor-specific Maven project selectors, IDEs, services and paths outside JDKM. They will not be rewritten."));
+        let preview = preview.join("\n");
+        row.reason = format!("{introduction}\n\n{preview}");
+        row.depends_on.push(format!(
+            "Verified target {id}, both java and javac, supported defaults and exact source removal"
+        ));
+        plan.warnings.push(Diagnostic::warning(
+            "replace.external",
+            "Check vendor-specific Maven selectors and external IDE or service paths.",
+        ));
         check_maven(c, &source, from, to)?;
         // A hold on the old MSI must not cause a new installation.
         self.verify_removal(&source.scan, Some(to))?;
@@ -213,19 +228,13 @@ impl Explicit<'_> {
                 ));
             }
             let text = format!(
-                "Install {} {} ({}) and verify {}. Allow disk space for both JDKs.",
+                "Package         {}\nPackage version {}\nRuntime         {}\nNew alias       {}\nAllow disk space for both JDKs.",
                 offer.id,
                 offer.available,
                 offer.runtime,
                 alias.display()
             );
-            // The first action now carries the exact, verified destination.
-            // Keep a single copy of the source review in the second action.
-            plan.actions[0].reason = plan.actions[0]
-                .reason
-                .trim_start_matches(&introduction)
-                .trim_start()
-                .to_owned();
+            plan.actions[0].reason = preview;
             plan.offers.push(offer.clone());
             plan.actions.insert(
                 0,
@@ -242,7 +251,7 @@ impl Explicit<'_> {
                 },
             );
             let Some(_) = self.writer else { return Ok(()) };
-            if !(self.review)(&format!("{text}\n{}", plan.actions[1].reason))? {
+            if !(self.review)(&install_prompt(from, to, &text))? {
                 return Err("Cancelled before installing the destination".into());
             }
             let check = || {
@@ -272,6 +281,12 @@ impl Explicit<'_> {
                 Ok(result) => {
                     report.products.push(result);
                     plan.actions[0].outcome = "verified";
+                    plan.actions[0].reason = format!(
+                        "Installed       {} ({})\nMajor alias     {}",
+                        jdk_name(to),
+                        offer.runtime,
+                        alias.display()
+                    );
                 }
                 Err((code, e)) => {
                     report.exit_code = code;
@@ -306,16 +321,26 @@ impl Explicit<'_> {
         if confirmed.edits != migration.edits || confirmed.approval != migration.approval {
             return Err("Configuration effects changed during replacement. Review again.".into());
         }
+        // Rebuild the review from verified facts. The provisional candidates
+        // belong only to the preview, and may have changed during installation.
+        let review = report
+            .plan
+            .actions
+            .last_mut()
+            .ok_or("Missing source review")?;
+        review.reason = format!(
+            "Verified        {} ({})\nNew home        {}\n\n{source_details}",
+            jdk_name(to),
+            j.version,
+            j.home.display()
+        );
+        let mut details = confirmed.details;
+        details.extend(maven_change);
         let proposal = Proposed {
             replacement: Some(to.clone()),
             next: confirmed.next,
             edits: confirmed.edits,
-            details: vec![format!(
-                "Verified {} {} at {}.",
-                to.vendor,
-                to.major,
-                j.home.display()
-            )],
+            details,
             clear_last: false,
         };
         self.remove(current, proposal, report)

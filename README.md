@@ -47,6 +47,8 @@ Explicit uninstall is foreground only. JDKM uses Windows Installer for all remov
 
 ### Replace a vendor
 
+An interactive replacement asks twice when a new installation is needed. The first prompt installs and verifies the destination while keeping the source. The second approves updating the references and removing the source. Declining the second prompt leaves both JDKs installed. Preview the same command to resume. An already verified, managed destination needs only the switch confirmation.
+
 Review a same-major change with `jdkm replace 21 --from oracle --to temurin`. The example keeps an unrelated Oracle 27 global default and shows both vendor aliases. RC4 checks Oracle 21 against the live MSI registration before installing the successor. WinGet pins and proxy settings still apply. An ambiguous or changed product blocks removal. There is no force option.
 
 Before switching vendors, verify the vendor rules, Maven selectors, available space for both installations and paths used by IDEs or services. A neutral requirement stays neutral. Add `--sync-config` to approve the listed vendor-specific changes when required, then `--apply` for the reviewed operation. The command uses the machine profile. It never widens the allowed vendor list. An external destination needs explicit adoption first.

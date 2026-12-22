@@ -492,6 +492,34 @@ impl Context<'_> {
     }
 }
 
+fn write_action(out: &mut impl Write, a: &Value) -> io::Result<()> {
+    let kind = a["kind"].as_str().unwrap_or("-");
+    let vendor = a["target"]["vendor"].as_str().unwrap_or("-");
+    let major = &a["target"]["major"];
+    let outcome = a["outcome"].as_str().unwrap_or("-");
+    let reason = a["reason"].as_str().unwrap_or("-");
+    if a["policy"] == "explicit" && matches!(kind, "install" | "replace" | "uninstall") {
+        writeln!(out, "\n{kind} {vendor} {major}  [{outcome}]")?;
+        for line in reason.lines() {
+            if line.is_empty() {
+                writeln!(out)?
+            } else {
+                writeln!(out, "  {line}")?
+            }
+        }
+    } else if let Some(path) = a["path"].as_str() {
+        writeln!(out, "{kind} {vendor} {major}  {path}")?;
+        if a["reason"].is_string() {
+            writeln!(out, "  {reason} ({outcome})")?;
+        }
+    } else if let Some(version) = a["to"].as_str() {
+        writeln!(out, "{kind} {vendor} {major} -> {version}  ({outcome})")?;
+    } else {
+        writeln!(out, "{reason}")?;
+    }
+    Ok(())
+}
+
 fn write_report(cli: &Cli, r: Value) -> ResultCode {
     let mut out = io::stdout().lock();
     let code = r["exit_code"].as_u64().unwrap_or(4) as u8;
@@ -509,32 +537,15 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
             writeln!(out, "{text}")?
         }
         for a in r["actions"].as_array().into_iter().flatten() {
-            if let Some(path) = a["path"].as_str() {
-                writeln!(
-                    out,
-                    "{} {} {}  {path}",
-                    a["kind"].as_str().unwrap_or("-"),
-                    a["target"]["vendor"].as_str().unwrap_or("-"),
-                    a["target"]["major"]
-                )?;
-                if let Some(reason) = a["reason"].as_str() {
-                    writeln!(out, "  {reason} ({})", a["outcome"].as_str().unwrap_or("-"))?;
-                }
-            } else if let Some(version) = a["to"].as_str() {
-                writeln!(
-                    out,
-                    "{} {} {} -> {}  ({})",
-                    a["kind"].as_str().unwrap_or("-"),
-                    a["target"]["vendor"].as_str().unwrap_or("-"),
-                    a["target"]["major"],
-                    version,
-                    a["outcome"].as_str().unwrap_or("-")
-                )?;
-            } else {
-                writeln!(out, "{}", a["reason"].as_str().unwrap_or("-"))?;
-            }
+            write_action(&mut out, a)?;
         }
-        if !r["projected_default"].is_null() {
+        let explicit = matches!(r["operation"].as_str(), Some("replace" | "uninstall"));
+        if explicit {
+            writeln!(out)?;
+        }
+        // The explicit review already includes the global default with the
+        // vendor defaults. Avoid repeating it outside the action.
+        if !explicit && !r["projected_default"].is_null() {
             writeln!(
                 out,
                 "Selected JDK  {} {}",
@@ -548,10 +559,11 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
         for b in r["blockers"].as_array().into_iter().flatten() {
             writeln!(out, "BLOCK {}", b.as_str().unwrap_or("-"))?;
         }
+        let count = r["actions"].as_array().map_or(0, Vec::len);
         writeln!(
             out,
-            "{} actions. {}",
-            r["actions"].as_array().map_or(0, Vec::len),
+            "{count} {}. {}",
+            if count == 1 { "action" } else { "actions" },
             if r["mode"] == "preview" {
                 "No changes made."
             } else {
@@ -937,6 +949,27 @@ fn publish_approval(f: impl FnOnce() -> Result<(), String>) -> Result<(), Failur
 mod tests {
     use super::*;
     use crate::support::{StandIns, six_jdks};
+    #[test]
+    fn terminal_actions_keep_multiline_details_and_paths_together() {
+        let row = json!({
+            "policy":"explicit","kind":"replace","outcome":"verified",
+            "target":{"vendor":"oracle","major":21},"path":"C:\\Program Files\\Java\\jdk-21.0.12",
+            "reason":"Verified        Temurin 21\n\nOld home        C:\\Program Files\\Java\\jdk-21.0.12\nMSI version     21.0.12.0"
+        });
+        let mut output = Vec::new();
+        write_action(&mut output, &row).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "\nreplace oracle 21  [verified]\n  Verified        Temurin 21\n\n  Old home        C:\\Program Files\\Java\\jdk-21.0.12\n  MSI version     21.0.12.0\n"
+        );
+        let mut output = Vec::new();
+        write_action(&mut output,&json!({"kind":"update","target":{"vendor":"oracle","major":27},"to":"27.0.1.1","outcome":"preview"})).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "update oracle 27 -> 27.0.1.1  (preview)\n"
+        );
+    }
+
     #[test]
     fn preview_preserves_history_and_history_failure_cannot_hide_restart() {
         use clap::Parser;

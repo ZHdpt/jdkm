@@ -134,8 +134,11 @@ impl Changes {
             nonce: RandomState::new().hash_one(path),
         };
         edit.preflight()?;
-        self.actions
-            .push(format!("Point {} at {}", path.display(), home.display()));
+        self.actions.push(format!(
+            "Set alias       {}\nTarget          {}",
+            path.display(),
+            home.display()
+        ));
         self.edits.push(edit);
         match position {
             Some(i) => self.links[i] = next,

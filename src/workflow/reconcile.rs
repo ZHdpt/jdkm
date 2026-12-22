@@ -230,7 +230,7 @@ fn dispose(cli: &Cli, c: &Config, choice: Disposition<'_>) -> ResultCode {
         if !interactive(cli) {
             return Ok(true);
         }
-        let answer = ask(&format!("{details}\nProceed with {op}? [y/N]")).map_err(|(_, e)| e)?;
+        let answer = ask(&format!("{details} [y/N]")).map_err(|(_, e)| e)?;
         Ok(matches!(answer.as_str(), "yes" | "y"))
     };
     let request = packages::Explicit {
