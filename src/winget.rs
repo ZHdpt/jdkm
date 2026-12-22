@@ -9,8 +9,8 @@ use serde::Serialize;
 mod execute;
 #[cfg(windows)]
 mod process;
-mod qualification;
-pub use execute::{Outcome, PackageOperation};
+pub use crate::packages::Outcome;
+pub use execute::PackageOperation;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Offer {
@@ -26,6 +26,9 @@ type Runner = Box<dyn Fn(&[&str]) -> Result<String, String> + Send + Sync>;
 // Err is reserved for failures before a process started.
 type Mutator = Box<dyn Fn(&[&str]) -> Result<Outcome, String> + Send + Sync>;
 
+#[cfg(any(windows, test))]
+const PIN_HELP: &[&str] = &["pin", "list", "--help"];
+
 fn supports(help: &str, flag: &str) -> bool {
     help.split(|c: char| c.is_whitespace() || c == ',')
         .any(|s| s == flag)
@@ -34,10 +37,8 @@ fn supports(help: &str, flag: &str) -> bool {
 pub struct Winget {
     run: Runner,
     mutate: Mutator,
-    msi_removal_build: fn(&str) -> Result<(u32, u32), String>,
     network: Network,
     output_locale: bool,
-    removal_details: bool,
     pins_supported: bool,
 }
 
@@ -59,6 +60,41 @@ impl Winget {
 
     #[cfg(any(windows, test))]
     fn check(network: &Network, run: Runner) -> Result<Self, String> {
+        Self::capabilities(
+            network,
+            run,
+            &[&["show", "--help"], &["list", "--help"], PIN_HELP],
+        )
+    }
+
+    /// Native MSI removal needs pin policy even when a product is no longer
+    /// available in the catalog. Query only the exact affected package IDs.
+    pub(crate) fn check_pins(network: &Network, keys: &[&Key]) -> Result<(), String> {
+        network.validate()?;
+        if keys.is_empty() {
+            return Err("No package supplied for WinGet pin verification".into());
+        }
+        #[cfg(windows)]
+        {
+            let exe = process::executable()?;
+            Self::pin_queries(
+                network,
+                keys,
+                Box::new(move |args| process::run(&exe, args)),
+            )
+        }
+        #[cfg(not(windows))]
+        Err("Live WinGet pin checks require Windows".into())
+    }
+
+    #[cfg(any(windows, test))]
+    fn pin_queries(network: &Network, keys: &[&Key], run: Runner) -> Result<(), String> {
+        let client = Self::capabilities(network, run, &[PIN_HELP])?;
+        keys.iter().try_for_each(|key| client.ensure_unpinned(key))
+    }
+
+    #[cfg(any(windows, test))]
+    fn capabilities(network: &Network, run: Runner, commands: &[&[&str]]) -> Result<Self, String> {
         let version = run(&["--version"])?;
         let v = version
             .trim()
@@ -86,13 +122,8 @@ impl Winget {
             }
         }
         let mut output_locale = true;
-        let mut removal_details = false;
         let mut pins_supported = true;
-        for cmd in [
-            &["show", "--help"][..],
-            &["list", "--help"],
-            &["pin", "list", "--help"],
-        ] {
+        for &cmd in commands {
             let help = match run(cmd) {
                 Ok(text) => text,
                 Err(_) if cmd[0] == "pin" => {
@@ -102,9 +133,6 @@ impl Winget {
                 Err(e) => return Err(e),
             };
             let has = |flag: &str| supports(&help, flag);
-            if cmd[0] == "list" {
-                removal_details = has("--details") && has("--output-locale");
-            }
             let extra: &[&str] = match cmd[0] {
                 "show" => &["--versions", "--version", "--architecture", "--scope"],
                 "list" => &["--scope"],
@@ -127,10 +155,8 @@ impl Winget {
         Ok(Self {
             run,
             mutate: Box::new(|_| Err("No authorized WinGet mutation runner".into())),
-            msi_removal_build: crate::platform::msi_removal_build,
             network: network.clone(),
             output_locale,
-            removal_details,
             pins_supported,
         })
     }
@@ -146,7 +172,7 @@ impl Winget {
             "--disable-interactivity",
         ]);
         args.extend_from_slice(options);
-        if self.output_locale || self.removal_details && options.contains(&"--details") {
+        if self.output_locale {
             args.extend(["--output-locale", "en-US"])
         }
         self.route(&mut args)?;
@@ -166,12 +192,13 @@ impl Winget {
         Ok(())
     }
 
-    pub(crate) fn unpinned_for_restore(&self, key: &Key) -> Result<(), String> {
+    pub(crate) fn ensure_unpinned(&self, key: &Key) -> Result<(), String> {
         if !self.pins_supported {
             return Err("WinGet pin checks unavailable".into());
         }
         let id = key.id()?;
         execute::unpinned(pins(&self.query(&["pin", "list"], &id, &[])?, &id))
+            .map_err(|e| format!("{id}: {e}"))
     }
     pub fn lookup(&self, id: &str, major: u32, installed: Option<&str>) -> Result<Offer, String> {
         if family(id, major).is_none() {

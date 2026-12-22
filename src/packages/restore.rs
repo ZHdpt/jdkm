@@ -243,7 +243,7 @@ pub fn restore(
     let offer = catalog.get(k, now())?;
     offer_allowed(&old, offer)?;
     let client = Winget::probe(&c.network)?;
-    client.unpinned_for_restore(k)?;
+    client.ensure_unpinned(k)?;
     let mut result = Report::default();
     result.plan.offers.push(offer.clone());
     result.plan.actions.push(Action {
@@ -270,7 +270,7 @@ pub fn restore(
     }
     let env = integrations::capture_environment()?;
     let check = || {
-        client.unpinned_for_restore(k)?;
+        client.ensure_unpinned(k)?;
         let h = host::capture()?;
         let current = records.observe(c, &h);
         if store.read()? != view

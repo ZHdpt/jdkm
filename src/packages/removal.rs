@@ -222,6 +222,17 @@ pub(super) struct Request<'a> {
     pub reason: &'a str,
 }
 
+pub(super) fn check_pins(
+    network: &crate::config::Network,
+    source: &Key,
+    replacement: Option<&Key>,
+) -> Checked<()> {
+    match replacement {
+        Some(to) => Winget::check_pins(network, &[source, to]),
+        None => Winget::check_pins(network, &[source]),
+    }
+}
+
 impl Request<'_> {
     fn ready(&self, r: &Records, h: &Host, s: &Snapshot, staged: bool) -> Checked<()> {
         if self.store.has_other_users()?
@@ -260,10 +271,18 @@ impl Request<'_> {
         self.ready(&records, &h, &s, false)?;
         let j = target(&s, k)?.ok_or("Missing predecessor")?;
         let reg = j.registration.as_ref().ok_or("Missing registration")?;
-        let winget = Winget::probe(&c.network)?;
-        winget
-            .qualified_removal(k, &reg.product_code, &reg.version)
-            .map_err(|e| format!("{} at {}. {e}", reg.version, j.home.display()))?;
+        let product = msi::Product::resolve(&s, k)?;
+        let pins = || {
+            check_pins(
+                &c.network,
+                k,
+                self.adjustment
+                    .as_ref()
+                    .and_then(|a| a.replacement.as_ref()),
+            )
+        };
+        product.verify(true)?;
+        pins()?;
         let check_alias = integrations::guard_retirement(j)?;
         let baseline = survivors(&s, k)?;
         let environment = integrations::capture_environment()?;
@@ -312,7 +331,7 @@ impl Request<'_> {
             return Err("The proposed ownership still contains the removed product".into());
         }
         let mut description = format!(
-            "{} {} v{} ({}) at {}. Major alias {}",
+            "{} {} v{} (Windows Installer {}) at {}. Major alias {}",
             j.vendor,
             j.major,
             reg.version,
@@ -328,8 +347,8 @@ impl Request<'_> {
             ));
         }
 
-        // Do network requests before staging XML. The WinGet adapter repeats the
-        // product and pin checks before the final, local-only launch guard.
+        // A prompt or a vendor lookup can outlive the initial observation.
+        // Recheck both policies before staging and at the launch boundary.
         let refreshed_at = now();
         (self.approve)(&description, &s)?;
         let check = |current: &Records, staged: Option<&Journal>| -> Checked<()> {
@@ -340,6 +359,9 @@ impl Request<'_> {
             let h = host::capture()?;
             let s = current.observe(c, &h);
             self.ready(current, &h, &s, staged.is_some())?;
+            if msi::Product::resolve(&s, k)? != product {
+                return Err("MSI product changed during review".into());
+            }
             if let Some(state) = staged.and_then(|op| op.staged.as_ref()) {
                 state.defaults.verify()?;
                 state.profile.check(store)?;
@@ -359,7 +381,9 @@ impl Request<'_> {
             }
             Ok(())
         };
+        pins()?;
         check(&records, None)?;
+        product.verify(true)?;
         let mut op = Journal {
             sid: store.sid.clone(),
             base: view.revision.clone(),
@@ -416,11 +440,6 @@ impl Request<'_> {
         }
         let row = result.plan.actions.last_mut().unwrap();
         row.outcome = "unverified";
-        let action = PackageOperation::Remove {
-            key: op.key.clone(),
-            product_code: op.code.clone(),
-            installed: reg.version.clone(),
-        };
         // Keep the original package binding for the last eligibility check.
         // Only the staged entry should have disappeared from Maven.
         let mut staged = records.clone();
@@ -464,15 +483,18 @@ impl Request<'_> {
             return Err(reason);
         }
         op.phase = Phase::Launching;
-        let before_launch = || {
+        let revalidate = || {
             check(&staged, Some(&op))?;
             if let Some(xml) = &op.xml {
                 xml.verify_removed()?
             }
+            Ok(())
+        };
+        let authorize_launch = || {
             store::save(&journal, &op)?;
             (self.authorize)()
         };
-        let outcome = winget.change_authorized(&action, &before_launch);
+        let outcome = product.remove(pins, revalidate, authorize_launch);
         op.phase = phase_after(&outcome, now());
         store::save(&journal, &op)?;
         match outcome {
@@ -625,6 +647,7 @@ impl Journal {
         }
         #[cfg(windows)]
         platform::verify_key_absent(&self.code)?;
+        msi::absent(&self.code)?;
         self.verify_survivors(&s)?;
         Ok(s)
     }
@@ -658,6 +681,9 @@ pub(super) fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked
             let original = Records::decode(&view)?;
             let s = original.observe(c, &host::capture()?);
             intact(&s, &op.key, &op.code, &op.home)?;
+            if matches!(op.phase, Phase::Failed | Phase::RollingBack) {
+                msi::Product::resolve(&s, &op.key)?.verify(true)?;
+            }
             platform::managed_home(&op.home)?;
             op.recover_environment(&journal, integrations::restore_environment)?;
             if let Some(staged) = &op.staged {

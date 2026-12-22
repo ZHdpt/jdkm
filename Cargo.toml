@@ -1,6 +1,6 @@
 [package]
 name = "zhdpt-jdkm"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 edition = "2024"
 rust-version = "1.88"
 description = "Windows JDK inventory, adoption, environment repair and Maven toolchains"
@@ -34,6 +34,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Environment",
     "Win32_System_Console",
     "Win32_System_Com",
+    "Win32_System_ApplicationInstallationAndServicing",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
     "Win32_Security",

@@ -173,6 +173,122 @@ fn incomplete_mismatched_and_ambiguous_responses_are_rejected() {
 }
 
 #[test]
+fn pin_checks_require_only_exact_pin_queries_for_each_affected_id() {
+    use std::sync::{Arc, Mutex};
+    for mode in ["system", "direct", "proxy"] {
+        let proxy = "http://proxy.invalid:3128";
+        let network = Network {
+            mode: mode.into(),
+            url: (mode == "proxy").then(|| proxy.into()),
+        };
+        let ids = Arc::new(Mutex::new(Vec::new()));
+        let seen = ids.clone();
+        let run = move |args: &[&str]| match args {
+            ["--version"] => Ok("v1.30.320".into()),
+            ["settings", "export"] if mode != "system" => {
+                Ok(r#"{"adminSettings":{"ProxyCommandLineOptions":true}}"#.into())
+            }
+            ["pin", "list", "--help"] => Ok(if mode == "system" {
+                "--id --exact --source --disable-interactivity".into()
+            } else {
+                HELP.into()
+            }),
+            [
+                "pin",
+                "list",
+                "--id",
+                id,
+                "--exact",
+                "--source",
+                "winget",
+                "--disable-interactivity",
+                flags @ ..,
+            ] => {
+                seen.lock().unwrap().push((*id).to_owned());
+                match mode {
+                    "proxy" => assert_eq!(flags, ["--output-locale", "en-US", "--proxy", proxy]),
+                    "direct" => assert_eq!(flags, ["--output-locale", "en-US", "--no-proxy"]),
+                    _ => assert!(flags.is_empty()),
+                }
+                Ok(if mode == "system" {
+                    "没有已配置包钉。"
+                } else {
+                    "There are no pins configured."
+                }
+                .into())
+            }
+            _ => panic!("Pin policy must not depend on catalog or mutation commands"),
+        };
+        let keys = [&Key::new(21, "oracle"), &Key::new(21, "temurin")];
+        Winget::pin_queries(&network, &keys, Box::new(run)).unwrap();
+        assert_eq!(
+            *ids.lock().unwrap(),
+            ["Oracle.JDK.21", "EclipseAdoptium.Temurin.21.JDK"]
+        );
+    }
+}
+
+#[test]
+fn missing_pin_evidence_and_changed_destination_pins_block_removal() {
+    let keys = [&Key::new(21, "oracle"), &Key::new(21, "temurin")];
+    for reply in [
+        "Pins\nEclipseAdoptium.Temurin.21.JDK blocking",
+        "Pins\nOracle.JDK.21 gating",
+        "There are no pins configured.\nPartial result",
+        "",
+    ] {
+        let run = move |args: &[&str]| match args {
+            ["--version"] => Ok("v1.30.320".into()),
+            ["pin", "list", "--help"] => Ok(HELP.into()),
+            ["pin", "list", "--id", "Oracle.JDK.21", ..] => {
+                Ok("There are no pins configured.".into())
+            }
+            ["pin", "list", "--id", "EclipseAdoptium.Temurin.21.JDK", ..] => Ok(reply.into()),
+            _ => panic!("Unexpected fallback"),
+        };
+        let error = Winget::pin_queries(&Network::default(), &keys, Box::new(run)).unwrap_err();
+        assert!(error.contains("EclipseAdoptium.Temurin.21.JDK"));
+        assert!(!error.contains("Partial result"));
+    }
+    assert!(Winget::check_pins(&Network::default(), &[]).is_err());
+}
+
+#[test]
+fn pin_policy_never_falls_back_after_a_proxy_or_capability_failure() {
+    let network = Network {
+        mode: "proxy".into(),
+        url: Some("http://proxy.invalid:8080".into()),
+    };
+    for issue in [
+        "policy",
+        "help",
+        "--id",
+        "--exact",
+        "--disable-interactivity",
+        "--source",
+        "--proxy",
+        "runtime",
+    ] {
+        let run = move |args: &[&str]| match args {
+            ["--version"] => Ok("v1.30.320".into()),
+            ["settings", "export"] => Ok(
+                serde_json::json!({"adminSettings":{"ProxyCommandLineOptions":issue != "policy"}})
+                    .to_string(),
+            ),
+            ["pin", "list", "--help"] if issue == "help" => Err("pin unavailable".into()),
+            ["pin", "list", "--help"] if issue != "policy" => Ok(HELP.replace(issue, "")),
+            ["pin", "list", ..] if issue == "runtime" && args.contains(&"--proxy") => {
+                Err(failure(0x8A15003A))
+            }
+            _ => panic!("Unexpected query or retry without proxy"),
+        };
+        let error =
+            Winget::pin_queries(&network, &[&Key::new(21, "oracle")], Box::new(run)).unwrap_err();
+        assert!(!error.contains("proxy.invalid"));
+    }
+}
+
+#[test]
 fn network_overrides_follow_every_catalog_query() {
     for mode in ["proxy", "direct"] {
         let proxy = "http://proxy.invalid:3128";

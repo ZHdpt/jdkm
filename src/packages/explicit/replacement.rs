@@ -184,13 +184,11 @@ impl Explicit<'_> {
         plan.warnings.push(Diagnostic::warning("replace.external","Review vendor-specific Maven project selectors, IDEs, services and paths outside JDKM. They will not be rewritten."));
         check_maven(c, &source, from, to)?;
         // A hold on the old MSI must not cause a new installation.
-        self.qualify(&source.scan)?;
+        self.verify_removal(&source.scan, Some(to))?;
         if !plan.blockers.is_empty() {
             report.exit_code = 3;
             return Ok(());
         }
-        let client = Winget::probe(self.network)?;
-        client.unpinned_for_restore(to)?;
         let mut support = Support::fetch(&after, &source.scan, now());
         if destination.is_none() {
             let offer_catalog = Catalog::query(
@@ -215,13 +213,19 @@ impl Explicit<'_> {
                 ));
             }
             let text = format!(
-                "Install {} {} ({}) and verify {}. {}",
+                "Install {} {} ({}) and verify {}. Allow disk space for both JDKs.",
                 offer.id,
                 offer.available,
                 offer.runtime,
-                alias.display(),
-                plan.actions[0].reason
+                alias.display()
             );
+            // The first action now carries the exact, verified destination.
+            // Keep a single copy of the source review in the second action.
+            plan.actions[0].reason = plan.actions[0]
+                .reason
+                .trim_start_matches(&introduction)
+                .trim_start()
+                .to_owned();
             plan.offers.push(offer.clone());
             plan.actions.insert(
                 0,
@@ -233,19 +237,17 @@ impl Explicit<'_> {
                     from: None,
                     to: Some(offer.available.clone()),
                     outcome: "preview",
-                    depends_on: vec![
-                        "Existing managed source and exact removal qualification".into(),
-                    ],
+                    depends_on: vec!["Verified source machine MSI and unpinned package IDs".into()],
                     path: Some(alias.display().to_string()),
                 },
             );
             let Some(_) = self.writer else { return Ok(()) };
-            if !(self.review)(&text)? {
+            if !(self.review)(&format!("{text}\n{}", plan.actions[1].reason))? {
                 return Err("Cancelled before installing the destination".into());
             }
             let check = || {
                 change.check(self.store)?;
-                client.unpinned_for_restore(to)?;
+                removal::check_pins(self.network, from, Some(to))?;
                 if self.store.read()? != source.view
                     || self.store.has_other_users()?
                     || !offer.fresh(now())
@@ -255,6 +257,7 @@ impl Explicit<'_> {
                 let h = host::capture()?;
                 let fresh = original.observe(c, &h);
                 pair(c, &fresh, from, to)?;
+                msi::Product::resolve(&fresh, from)?.verify(true)?;
                 if incomplete(&fresh)
                     || !target(&fresh, from)?.is_some_and(|j| j.managed && j.alias_valid)
                     || target(&fresh, to)?.is_some()
@@ -264,7 +267,7 @@ impl Explicit<'_> {
                 }
                 Ok(())
             };
-            self.qualify(&source.scan)?;
+            self.verify_removal(&source.scan, Some(to))?;
             match successor::install(self, offer, &support, &check) {
                 Ok(result) => {
                     report.products.push(result);
@@ -299,7 +302,6 @@ impl Explicit<'_> {
         if destination.is_some() && current.view != source.view {
             return Err("Ownership changed during replacement".into());
         }
-        client.unpinned_for_restore(to)?;
         let confirmed = migration::policy(c, &current.records, from, to)?;
         if confirmed.edits != migration.edits || confirmed.approval != migration.approval {
             return Err("Configuration effects changed during replacement. Review again.".into());

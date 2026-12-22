@@ -35,7 +35,7 @@ A managed installation is patched without an explicit requirement. To persist a 
 
 For missing installations, inspect `jdkm doctor --offline` first. Preview `jdkm restore 21 --vendor oracle` to restore a confirmed missing product or `jdkm release 21 --vendor oracle` to relinquish management while preserving files. Use `--remove-requirement` or `--keep-requirement` when the choice would leave an LTS requirement unsatisfied. `--stop-track` and `--clear-default` require explicit review of the affected selection. Release never deletes links or XML. Review any dangling references separately.
 
-In RC3, `[reconciliation]` accepts `missing = "prompt"` (interactive maintenance), `"defer"` or `"restore"`. Automatic restoration needs one confirmed missing requirement, online evidence and approved maintenance. Only an explicit machine profile and fresh `maintain` or `full` enrollment can authorize scheduled restoration. A recovery takes a separate run. Unresolved identities block shared integration work across majors.
+Since RC3, `[reconciliation]` accepts `missing = "prompt"` (interactive maintenance), `"defer"` or `"restore"`. Automatic restoration needs one confirmed missing requirement, online evidence and approved maintenance. Only an explicit machine profile and fresh `maintain` or `full` enrollment can authorize scheduled restoration. A recovery takes a separate run. Unresolved identities block shared integration work across majors.
 
 ### Uninstall a managed JDK
 

@@ -78,7 +78,7 @@ pub(super) fn attempt(run: &Run<'_>, t: &Transition, result: &mut Report) -> Che
         eligible: &|r, s| ready(run, t, r, s),
         kind: "retire",
         policy: "policy.retirement",
-        reason: "Verified successor and completed retention period",
+        reason: "Verified successor and completed retention period. Remove the predecessor via Windows Installer.",
     }
     .execute(result)
 }

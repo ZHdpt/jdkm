@@ -77,7 +77,7 @@ impl Explicit<'_> {
             .ok_or("No verified owned product. Review doctor --offline, release or restore.")?;
         let reg = j.registration.as_ref().ok_or("Missing MSI registration")?;
         let mut detail = format!(
-            "Remove {} {} v{} (MSI {}) at {}. Major alias {} ({}).",
+            "Remove {} {} v{} (MSI {}) via Windows Installer at {}. Major alias {} ({}).",
             j.vendor,
             j.major,
             reg.version,
@@ -133,17 +133,14 @@ impl Explicit<'_> {
         Ok(())
     }
 
-    fn qualify(&self, scan: &Snapshot) -> Checked<()> {
+    fn verify_removal(&self, scan: &Snapshot, replacement: Option<&Key>) -> Checked<()> {
         let j = target(scan, self.key)?.ok_or("Missing source")?;
-        let reg = j.registration.as_ref().ok_or("Missing MSI registration")?;
         if self.offline {
-            return Err("Offline preview only. Exact MSI qualification, pins and support must be checked online.".into());
+            return Err("Offline preview only. Repeat online to check MSI identity, WinGet pins and support before removal.".into());
         }
-        Winget::probe(self.network)?.qualified_removal(
-            self.key,
-            &reg.product_code,
-            &reg.version,
-        )?;
+        let product = msi::Product::resolve(scan, self.key)?;
+        product.verify(self.writer.is_some())?;
+        removal::check_pins(self.network, self.key, replacement)?;
         platform::managed_home(&j.home)?;
         in_use::ensure_idle(&j.home)
     }
@@ -264,7 +261,7 @@ impl Explicit<'_> {
             }
         };
         append(report, &proposal.details);
-        if let Err(reason) = self.qualify(&scan) {
+        if let Err(reason) = self.verify_removal(&scan, proposal.replacement.as_ref()) {
             report.plan.blockers.push(reason)
         }
         let at = now();

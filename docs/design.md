@@ -1,6 +1,6 @@
 # zhdpt jdkm — Detailed design
 
-**Windows design · D1–D11 accepted · [Delivery status](roadmap.md#lifecycle-delivery)**
+**Windows design · D1–D12 accepted · [Delivery status](roadmap.md#lifecycle-delivery)**
 
 [Design decisions](../README.md#design-decisions) · [Development roadmap](roadmap.md) · [Self-review](roadmap.md#design-self-review)
 
@@ -310,7 +310,7 @@ mode = "system"
 
 ## Managed JDK lifecycle
 
-**D7–D11 accepted.** This extension supersedes the original deferral of vendor migration. [RC2 behavior](configuration.md) remains the baseline for existing users. See the [roadmap](roadmap.md#lifecycle-delivery) for delivery and field evidence.
+**D7–D12 accepted.** This extension supersedes the original deferral of vendor migration. [RC2 behavior](configuration.md) remains the baseline for existing users. See the [roadmap](roadmap.md#lifecycle-delivery) for delivery and field evidence.
 
 ### D7 · Requirements and ownership
 
@@ -350,11 +350,13 @@ With no profile or a vendor-neutral requirement, keep TOML unchanged. Show the m
 
 **Selection and permission.** WinGet still supplies discovery, installer delivery, upgrades and pins. A removal needs a known unpinned result for each affected package ID. Apply proxy policy to WinGet and vendor requests. Native removal takes no proxy arguments. Keep D2 retention, successor, idle and deadline checks and D11 ownership, consent, default, link, account, Maven and recovery checks. An explicit foreground decision never grants schedule permission. Only a currently authorized `full` run may retire a qualifying predecessor. Re-enroll after replacing the executable.
 
-**Identity.** Bind one managed Oracle or Temurin JDK to its recorded product code, physical home, machine version, vendor and runtime. Require one x64 uninstall registration under HKLM with the Windows Installer marker and no competing 32-bit key. Check the [product contexts](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msienumproductsexw) for the exact code. Reject per-user ambiguity, advertised products, missing or unreadable data and mismatches with [machine product information](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msigetproductinfoexw). A preview can inspect the signed-in account and machine. Apply checks all accounts. Recheck the original before installing a replacement, before staging changes and at dispatch.
+**Identity.** Bind one managed Oracle or Temurin JDK to its recorded product code, physical home, installed MSI version, vendor and recorded runtime version. Missing runtime evidence blocks removal. Require one x64 uninstall registration under HKLM with the Windows Installer marker and no competing 32-bit key. Check the [product contexts](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msienumproductsexw) for the exact code. Reject per-user ambiguity, advertised products, missing or unreadable data and mismatches with [machine product information](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msigetproductinfoexw). A preview can inspect the signed-in account and machine. Apply checks all accounts. Recheck the original before installing a replacement, before staging changes and at dispatch.
 
 **Dispatch.** Serialize removal under the machine writer. Stage reversible changes, check pins again, then revalidate local identity, staged references and authority. Record launch intent before the single [MsiConfigureProductExW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiconfigureproductexw) call with `INSTALLSTATE_ABSENT`, silent UI and [REBOOT=ReallySuppress](https://learn.microsoft.com/en-us/windows/win32/msi/reboot). Restore the prior UI level. No shell or WinGet uninstall fallback. Treat a non-start as a rejection. An installer error permits rollback only after proof that the old installation is intact. Treat 3010 and 1641 as restart holds. A lost result or uncertain return retains the journal and blocks replay.
 
 **Verification.** Success requires native product absence, disappearance from both registry views and the original home, and verified surviving installations, aliases, environment and Maven bindings. Only then publish ownership and approved profile edits. Recovery uses the same evidence without launching any installer. A failed check preserves the journal for investigation. Validate the native path independently on disposable desktops before claiming release qualification.
+
+**Windows visibility.** Always inspect the current user and machine. Apply additionally enumerates all users. Windows Installer can omit advertised-only unmanaged products for other accounts during that enumeration. An unknown product at the start of a read-only enumeration is evidence of absence in that scope. The same status returned by an uninstall leaves the outcome unconfirmed.
 
 ## Rust design
 

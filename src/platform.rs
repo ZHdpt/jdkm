@@ -598,7 +598,7 @@ mod windows {
         Ok(())
     }
 
-    fn desktop_target() -> Checked<(u32, RegKey)> {
+    fn desktop_target() -> Checked<()> {
         use windows_sys::Win32::System::SystemInformation::{
             IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_UNKNOWN,
         };
@@ -627,7 +627,7 @@ mod windows {
                 "Unsupported system. Writes require Windows 10 22H2 or Windows 11 on x64.".into(),
             );
         }
-        Ok((build, key))
+        Ok(())
     }
 
     fn uninstall_key(code: &str, view: u32) -> std::io::Result<RegKey> {
@@ -649,20 +649,20 @@ mod windows {
         }
     }
 
-    /// WinGet also searches the 32-bit machine view. A GUID alone doesn't
-    /// establish that the selected uninstall entry uses Windows Installer.
-    pub(crate) fn msi_removal_build(code: &str) -> Checked<(u32, u32)> {
-        let (build, os) = desktop_target()?;
-        let revision = os
-            .get_value("UBR")
-            .map_err(|_| "Cannot verify Windows update revision")?;
+    /// Corroborate the native Windows Installer instance against the x64
+    /// uninstall entry. Only a definitely absent 32-bit key is acceptable.
+    pub(crate) fn verify_machine_msi(code: &str) -> Checked<()> {
+        desktop_target()?;
+        if !crate::inventory::is_product_code(code) {
+            return Err("Invalid Windows Installer product code".into());
+        }
         let msi = uninstall_key(code, KEY_WOW64_64KEY)
             .and_then(|key| key.get_raw_value("WindowsInstaller"))
             .is_ok_and(|v| v.vtype == REG_DWORD && v.bytes.as_ref() == 1u32.to_le_bytes());
         if !msi || !absent(code, KEY_WOW64_32KEY) {
             return Err("Cannot verify a unique x64 machine Windows Installer registration".into());
         }
-        Ok((build, revision))
+        Ok(())
     }
 
     pub fn check_operator() -> Checked<()> {
@@ -732,6 +732,7 @@ mod windows {
         check_existing(&machine.join("private/repair.json"), false, true)?;
         check_existing(&machine.join("private/package.json"), false, true)?;
         check_existing(&machine.join("private/retirement.json"), false, true)?;
+        check_existing(&machine.join("private/release.json"), false, true)?;
         for entry in std::fs::read_dir(&machine).map_err(|e| e.to_string())? {
             let path = entry.map_err(|e| e.to_string())?.path();
             guard(&path)?;
@@ -793,10 +794,6 @@ pub use windows::*;
 mod unsupported {
     use crate::{config::Config, host::Host};
     use std::path::{Path, PathBuf};
-    #[cfg(test)]
-    pub(crate) fn msi_removal_build(_: &str) -> Result<(u32, u32), String> {
-        Err("Windows required".into())
-    }
     pub fn locations() -> Result<(PathBuf, PathBuf, String), String> {
         Err("Live ownership requires Windows".into())
     }

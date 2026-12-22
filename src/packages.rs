@@ -14,12 +14,13 @@ use crate::{
     platform,
     repair::{self, Job, Support},
     store::{self, Store, Writer},
-    winget::{Outcome, PackageOperation, Winget},
+    winget::{PackageOperation, Winget},
 };
 use serde::{Deserialize, Serialize};
 mod explicit;
 mod maintenance;
 mod migration;
+mod msi;
 mod successor;
 mod uninstall;
 pub use explicit::Explicit;
@@ -29,6 +30,16 @@ mod restore;
 mod retire;
 pub use restore::restore;
 pub use retire::Retirement;
+
+/// A return from a package provider. Success always requires a rescan.
+/// A launch rejected before the provider was invoked is a separate error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Success,
+    Restart,
+    Failed(String),
+    Indeterminate(String),
+}
 
 /// Recheck the original approval immediately before each new mutation.
 /// Reconciliation of an already started installer must still be allowed.
