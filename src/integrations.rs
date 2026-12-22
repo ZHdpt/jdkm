@@ -20,9 +20,11 @@ use windows as platform;
 mod portable;
 #[cfg(unix)]
 use portable as platform;
+mod departure;
 mod installer;
 mod links;
 mod retire;
+pub use departure::Departure;
 pub use installer::{OriginalEnvironment, capture_environment, restore_environment};
 pub use retire::{AliasRetirement, remove_owned};
 pub(crate) use retire::{guard_retirement, verify_retirement_path};
@@ -54,7 +56,7 @@ struct Value {
 struct Setting {
     name: String,
     before: Option<Value>,
-    after: Value,
+    after: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq, Default)]
@@ -223,10 +225,10 @@ impl Changes {
         self.settings.push(Setting {
             name: name.into(),
             before,
-            after: Value {
+            after: Some(Value {
                 text: new.into(),
                 expand,
-            },
+            }),
         });
         self.actions.push(format!("Set machine {name}"));
         Ok(())
@@ -347,7 +349,7 @@ fn write_env(reg: &mut dyn Registry, settings: &[Setting], undo: bool) -> Result
             if !matches!(delta.name.as_str(), "JAVA_HOME" | "Path") {
                 return Err("Invalid environment journal key".into());
             }
-            let (before, after) = (delta.before.as_ref(), Some(&delta.after));
+            let (before, after) = (delta.before.as_ref(), delta.after.as_ref());
             let (expected, wanted) = if undo {
                 (after, before)
             } else {

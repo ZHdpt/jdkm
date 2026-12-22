@@ -88,7 +88,7 @@ impl Support {
         self.lines.iter().map(|(k, v)| (k.major, *v)).collect()
     }
 
-    fn known(&self, j: &Jdk) -> bool {
+    pub(crate) fn known(&self, j: &Jdk) -> bool {
         let k = key(j);
         j.status == "candidate"
             && if self.ended.contains_key(&k) {

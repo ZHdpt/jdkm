@@ -1,5 +1,5 @@
-//! An approved retirement may remove exactly one unchanged owned XML node.
-//! It cannot generate new entries or refresh unrelated metadata.
+//! Reversible removal or migration of one unchanged owned Maven node.
+//! Neither operation can generate entries or refresh unrelated metadata.
 use super::*;
 use crate::store::fingerprint;
 
@@ -68,8 +68,82 @@ pub fn retire(c: &Config, s: &Snapshot, owned: &[Record], j: &Jdk) -> Result<Edi
     })
 }
 
-/// Persist only in the protected journal. One UTF-8 copy and an exact node
-/// range are sufficient to distinguish both versions from intervening edits.
+/// Derive the staged document from owned text fields only. Replaying this
+/// derivation on recovery preserves every unowned byte, including comments.
+pub(super) fn migrate_node(
+    text: &str,
+    row: &Row<'_, '_>,
+    from: &Record,
+    to: &Record,
+) -> Result<String, String> {
+    check_row(from, row)?;
+    let node = row.0;
+    if from.entry_digest.as_ref() != Some(&fingerprint(&text.as_bytes()[node.range()])?)
+        || from.vendor == to.vendor
+        || from.major != to.major
+        || from.scope != to.scope
+        || from.version_label != to.version_label
+        || from.generated != to.generated
+        || same_path(&from.alias, &to.alias)
+        || from.runtime_version.is_some() != to.runtime_version.is_some()
+        || from.lts.is_some() != to.lts.is_some()
+    {
+        return Err(
+            "Maven migration requires one unchanged owned node with matching fields".into(),
+        );
+    }
+    let mut changes = Vec::new();
+    for (name, mut old, new) in [
+        (
+            "vendor",
+            Some(from.vendor_label.clone()),
+            Some(to.vendor_label.clone()),
+        ),
+        (
+            "runtime.version",
+            from.runtime_version.clone(),
+            to.runtime_version.clone(),
+        ),
+        ("lts", from.lts.clone(), to.lts.clone()),
+    ] {
+        refresh(text, node, name, &mut old, new, &mut changes)?;
+    }
+    let config = maven::child(node, "configuration")?.ok_or("Missing Maven configuration")?;
+    let field = maven::child(config, "jdkHome")?.ok_or("Missing Maven jdkHome")?;
+    let mut values = field
+        .children()
+        .filter(|n| n.is_text() && !n.text().unwrap_or_default().trim().is_empty());
+    let range = values.next().ok_or("Missing Maven jdkHome text")?.range();
+    let raw = &text[range.clone()];
+    if values.next().is_some() || raw.contains('<') {
+        return Err("Cannot migrate mixed or CDATA jdkHome text".into());
+    }
+    let start = range.start + raw.len() - raw.trim_start().len();
+    changes.push((
+        start..range.start + raw.trim_end().len(),
+        escape(to.alias.to_str().ok_or("Invalid Maven alias")?),
+    ));
+    changes.sort_unstable_by_key(|(range, _)| range.start);
+    let mut after = text.to_owned();
+    for (range, replacement) in changes.into_iter().rev() {
+        after.replace_range(range, &replacement);
+    }
+    if after.len() > maven::XML_LIMIT {
+        return Err("Migrated toolchains file exceeds 4 MiB".into());
+    }
+    Ok(after)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Migration {
+    from: Record,
+    to: Record,
+    home: PathBuf,
+}
+
+/// Persist only in the protected journal. Keep one UTF-8 copy, the original
+/// node range and (for a migration) the exact source and destination bindings.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetirementXml {
@@ -79,6 +153,8 @@ pub struct RetirementXml {
     alias: PathBuf,
     home: PathBuf,
     other_inputs: BTreeMap<PathBuf, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migration: Option<Migration>,
 }
 
 impl std::fmt::Debug for RetirementXml {
@@ -95,6 +171,46 @@ impl RetirementXml {
         let [(alias, home)] = edit.targets.as_slice() else {
             return Err("Expected one Maven retirement target".into());
         };
+        Self::prepare(edit, alias, home, None)
+    }
+
+    /// Capture both verified aliases before changing the source entry. Only
+    /// the surviving destination will be required after the source is removed.
+    pub fn capture_migration(edit: &Edit, from: &Record) -> Result<Self, String> {
+        let [(alias, home), (destination, target)] = edit.targets.as_slice() else {
+            return Err("Expected source and destination Maven targets".into());
+        };
+        let mut matches = edit
+            .records
+            .iter()
+            .filter(|r| same_path(&r.alias, destination) || same_path(&r.alias, alias));
+        let to = matches.next().ok_or("Missing migrated Maven record")?;
+        if matches.next().is_some()
+            || !same_path(destination, &to.alias)
+            || !valid_alias(alias, home)
+            || !valid_alias(destination, target)
+            || same_home(home, target)
+        {
+            return Err("Ambiguous or changed Maven migration targets".into());
+        }
+        Self::prepare(
+            edit,
+            alias,
+            home,
+            Some(Migration {
+                from: from.clone(),
+                to: to.clone(),
+                home: target.clone(),
+            }),
+        )
+    }
+
+    fn prepare(
+        edit: &Edit,
+        alias: &Path,
+        home: &Path,
+        migration: Option<Migration>,
+    ) -> Result<Self, String> {
         let original = std::str::from_utf8(edit.before.as_deref().ok_or("Missing original XML")?)
             .map_err(|e| e.to_string())?;
         let doc = maven::document(original)?;
@@ -105,12 +221,13 @@ impl RetirementXml {
             file: edit.file.clone(),
             original: original.to_owned(),
             remove,
-            alias: alias.clone(),
-            home: home.clone(),
+            alias: alias.into(),
+            home: home.into(),
             other_inputs: edit.other_inputs.clone(),
+            migration,
         };
         if matches.next().is_some() || saved.removed()?.as_bytes() != edit.after {
-            return Err("Expected removal of one complete Maven entry".into());
+            return Err("Expected one exact owned Maven edit".into());
         }
         Ok(saved)
     }
@@ -121,6 +238,36 @@ impl RetirementXml {
         {
             return Err("Invalid Maven retirement journal".into());
         }
+        let doc = maven::document(&self.original)?;
+        let rows = maven::entries(&doc, "retirement")?;
+        let mut matches = rows.iter().filter(|(_, t)| same_path(&t.home, &self.alias));
+        let source = matches.next().ok_or("Missing journaled Maven source")?;
+        if matches.next().is_some() || source.0.range() != self.remove {
+            return Err("Maven journal range does not match the unique source node".into());
+        }
+        if let Some(Migration { from, to, .. }) = &self.migration {
+            if !same_path(&self.file, &from.file)
+                || !same_path(&self.file, &to.file)
+                || rows.iter().any(|(_, t)| same_path(&t.home, &to.alias))
+            {
+                return Err("Conflicting Maven migration binding".into());
+            }
+            let after = migrate_node(&self.original, source, from, to)?;
+            let staged = maven::document(&after)?;
+            let entries = maven::entries(&staged, &to.scope)?;
+            let target = entries
+                .iter()
+                .find(|(_, t)| same_path(&t.home, &to.alias))
+                .ok_or("Missing migrated Maven node")?;
+            check_row(to, target)?;
+            if entries.len() != rows.len()
+                || to.entry_digest.as_ref()
+                    != Some(&fingerprint(&after.as_bytes()[target.0.range()])?)
+            {
+                return Err("Migrated node does not match reviewed Maven ownership".into());
+            }
+            return Ok(after);
+        }
         let mut after = self.original.clone();
         after.replace_range(self.remove.clone(), "");
         Ok(after)
@@ -129,6 +276,13 @@ impl RetirementXml {
     /// Recheck immediately before uninstall and again before committing state.
     pub fn verify_removed(&self) -> Result<(), String> {
         publish::check_scopes(&self.other_inputs)?;
+        if self
+            .migration
+            .as_ref()
+            .is_some_and(|m| !valid_alias(&m.to.alias, &m.home))
+        {
+            return Err("Migrated Maven destination alias changed".into());
+        }
         if publish::read(&self.file)? != Some(self.removed()?) {
             return Err("Maven file changed after staging retirement".into());
         }
@@ -207,6 +361,12 @@ mod tests {
             let saved = RetirementXml::capture(&edit).unwrap();
             assert!(!format!("{saved:?}").contains("private"));
             let journal = serde_json::to_vec(&saved).unwrap();
+            assert!(
+                serde_json::to_value(&saved)
+                    .unwrap()
+                    .get("migration")
+                    .is_none()
+            );
             assert!(saved.verify_removed().is_err());
             apply(&edit, backup).unwrap();
             let recovered: RetirementXml = serde_json::from_slice(&journal).unwrap();
@@ -215,6 +375,73 @@ mod tests {
             undo_retirement(&edit, backup).unwrap();
             assert_eq!(fs::read_to_string(&edit.file).unwrap(), before);
             assert_eq!(fs::read_dir(backup).unwrap().count(), 2);
+        });
+    }
+
+    #[test]
+    fn migration_replays_one_node_and_guards_both_targets_and_owned_fields() {
+        fixture(|c, s, j, r, backup| {
+            let parent = backup.parent().unwrap();
+            let home = parent.join("new-home");
+            fs::create_dir(&home).unwrap();
+            support::directory_link(parent, "new-alias", Path::new("new-home"));
+            let mut to = r.clone();
+            to.vendor = "temurin".into();
+            to.vendor_label = "Temurin".into();
+            to.alias = parent.join("new-alias");
+            to.runtime_version = r.runtime_version.as_ref().map(|_| "27+36".into());
+            let original = fs::read_to_string(&r.file).unwrap();
+            let doc = maven::document(&original).unwrap();
+            let rows = maven::entries(&doc, &c.maven.target).unwrap();
+            let row = &rows[locate(&rows, j, c).unwrap()];
+            let after = migrate_node(&original, row, &r, &to).unwrap();
+            assert!(after.contains("<custom>private</custom><env>JAVA_HOME</env>"));
+            let staged = maven::document(&after).unwrap();
+            let entries = maven::entries(&staged, &to.scope).unwrap();
+            assert_eq!(entries.len(), rows.len());
+            let node = entries.iter().find(|(_, t)| t.home == to.alias).unwrap().0;
+            to.entry_digest = Some(fingerprint(&after.as_bytes()[node.range()]).unwrap());
+            let mut edit = Edit {
+                file: r.file.clone(),
+                before: Some(original.as_bytes().to_vec()),
+                after: after.as_bytes().to_vec(),
+                records: vec![to.clone()],
+                warnings: vec![],
+                targets: vec![
+                    (j.alias.clone(), j.home.clone()),
+                    (to.alias.clone(), home.clone()),
+                ],
+                other_inputs: s.maven.other_inputs.clone(),
+            };
+            let capture = |e: &Edit| RetirementXml::capture_migration(e, &r);
+            assert!(RetirementXml::capture(&edit).is_err());
+            let mut stale = r.clone();
+            stale.entry_digest = None;
+            assert!(RetirementXml::capture_migration(&edit, &stale).is_err());
+            edit.records[0].lts = Some("true".into());
+            assert!(capture(&edit).is_err());
+            edit.records[0] = to;
+            edit.after = after.replace("private", "changed").into_bytes();
+            assert!(capture(&edit).is_err());
+            edit.after = after.as_bytes().to_vec();
+            let journal = serde_json::to_vec(&capture(&edit).unwrap()).unwrap();
+            let recovered: RetirementXml = serde_json::from_slice(&journal).unwrap();
+            recovered.undo(backup).unwrap();
+            apply(&edit, backup).unwrap();
+            recovered.verify_removed().unwrap();
+            let moved = parent.join("moved");
+            fs::rename(&home, &moved).unwrap();
+            assert!(recovered.verify_removed().is_err());
+            fs::rename(&moved, &home).unwrap();
+            let concurrent = after.replace("private", "another writer");
+            fs::write(&edit.file, &concurrent).unwrap();
+            assert!(recovered.verify_removed().is_err());
+            assert!(recovered.undo(backup).is_err());
+            assert_eq!(fs::read_to_string(&edit.file).unwrap(), concurrent);
+            fs::write(&edit.file, &after).unwrap();
+            recovered.undo(backup).unwrap();
+            recovered.undo(backup).unwrap();
+            assert_eq!(fs::read_to_string(&edit.file).unwrap(), original);
         });
     }
 

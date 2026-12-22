@@ -7,14 +7,17 @@ use crate::{
 };
 use toml::de::DeTable;
 
+mod change;
 mod publish;
+pub use change::Change;
 pub use publish::publish;
 pub(crate) use publish::read;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Edit {
     Init,
     /// The caller has already verified the release's LTS status.

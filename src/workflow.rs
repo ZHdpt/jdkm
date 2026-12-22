@@ -287,14 +287,23 @@ impl Context<'_> {
             }
         }
         if zhdpt_jdkm::packages::pending(&self.store).map_err(blocked)? {
-            if self.operation != "repair" {
+            if self.operation != "repair"
+                || (self.cli.config.is_some()
+                    && zhdpt_jdkm::packages::requires_machine_profile(&self.store)
+                        .map_err(blocked)?)
+            {
                 return Err(blocked(
-                    "An interrupted package change requires repair --apply".into(),
+                    "An interrupted package change requires repair --apply with the machine profile".into(),
                 ));
             }
             let active = Records::decode(&self.store.read().map_err(blocked)?).map_err(blocked)?;
             zhdpt_jdkm::packages::recover(&self.store, &lock, &active.effective(&self.profile))
                 .map_err(failed)?;
+            if super::load_config(self.cli.config.as_deref()).map_err(blocked)? != self.profile {
+                return Err(blocked(
+                    "Recovered package and changed profile. Preview repair again.".into(),
+                ));
+            }
         }
         Ok(lock)
     }

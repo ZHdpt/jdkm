@@ -201,7 +201,7 @@ impl Run<'_> {
                     "retention.retired",
                     format!("Retired {} {}", t.predecessor.vendor, t.predecessor.major),
                 )),
-                Err(e) if result.exit_code >= 4 || retire::pending(self.store)? => return Err(e),
+                Err(e) if result.exit_code >= 4 || removal::pending(self.store)? => return Err(e),
                 Err(e) => {
                     result.plan.warnings.push(t.notice(self.c));
                     let msg = format!(

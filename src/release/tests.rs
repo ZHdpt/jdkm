@@ -129,16 +129,8 @@ fn release_keeps_physical_resources_and_edits_only_the_lts_requirement() {
     fs::write(home.join("release"), "fixture").unwrap();
     let view = store.read().unwrap();
     next.release(&k).unwrap();
-    commit(
-        &store,
-        &lock,
-        &view,
-        &next,
-        raw.as_bytes(),
-        &desired,
-        &changes,
-    )
-    .unwrap();
+    let change = profile::Change::prepare(raw.as_bytes(), &changes).unwrap();
+    commit(&store, &lock, &view, &next, change).unwrap();
     assert_eq!(Records::decode(&store.read().unwrap()).unwrap(), next);
     assert!(!pending(&store).unwrap());
     assert_eq!(fs::read_to_string(home.join("release")).unwrap(), "fixture");
@@ -163,11 +155,7 @@ fn interrupted_release_replays_only_approved_profile_edit_and_holds_external_cha
         sid: store.sid.clone(),
         base: base.revision.clone(),
         next: digest(&next).unwrap(),
-        before: store::fingerprint(before.as_bytes()).unwrap(),
-        after: store::fingerprint(desired.as_bytes()).unwrap(),
-        withdraw: Some(21),
-        stop_track: false,
-        clear_default: false,
+        profile: profile::Change::prepare(before.as_bytes(), &[Edit::Withdraw(21)]).unwrap(),
     };
     store::save(&journal(&store), &j).unwrap();
     recover(&store, &lock).unwrap();

@@ -18,6 +18,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 mod maintenance;
+mod removal;
 mod restore;
 mod retire;
 pub use restore::restore;
@@ -343,17 +344,21 @@ fn post_install(
     Ok(result)
 }
 
+pub fn requires_machine_profile(store: &Store) -> Checked<bool> {
+    removal::requires_machine_profile(store)
+}
+
 pub fn pending(store: &Store) -> Checked<bool> {
     Ok(journal(store).try_exists().map_err(|e| e.to_string())?
-        || retire::pending(store)?
+        || removal::pending(store)?
         || crate::release::pending(store)?)
 }
 
 /// After interruption, settle a verified product or retain an explicit hold.
 /// Never adopt a package merely because a process might have run.
 pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
-    if retire::pending(store)? {
-        return retire::recover(store, writer, c);
+    if removal::pending(store)? {
+        return removal::recover(store, writer, c);
     }
     let Some(mut op): Option<Pending> = store::load(&journal(store))? else {
         return Ok(());

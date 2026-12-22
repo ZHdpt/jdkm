@@ -79,13 +79,18 @@ fn file_id(path: &Path) -> Result<Id, String> {
 impl AliasRetirement {
     /// Save in the private transaction journal before invoking the installer.
     pub fn capture(link: &OwnedLink) -> Result<Self, String> {
-        let parent = links::directory(parent(link)?)?;
+        parent(link)?;
+        Self::bind(link)
+    }
+
+    pub(super) fn bind(link: &OwnedLink) -> Result<Self, String> {
+        let parent = links::directory(link.path.parent().ok_or("Missing alias directory")?)?;
         let file = file_id(&link.path)?;
         let Some((kind, raw)) = links::inspect(&link.path)? else {
-            return Err("Missing Temurin major alias".into());
+            return Err("Missing owned alias".into());
         };
         if kind != link.kind || !same_path(&raw, &link.raw) {
-            return Err("The owned Temurin alias changed".into());
+            return Err("The owned alias changed".into());
         }
         let guard = Self {
             // Preserve the OS spelling, including any Windows namespace prefix.
@@ -111,7 +116,9 @@ impl AliasRetirement {
     }
 
     fn check_parent(&self) -> Result<(), String> {
-        if links::directory(parent(&self.link)?)? != self.parent {
+        if links::directory(self.link.path.parent().ok_or("Missing alias directory")?)?
+            != self.parent
+        {
             return Err("Alias parent changed during retirement".into());
         }
         Ok(())
@@ -131,20 +138,51 @@ impl AliasRetirement {
     /// Call only after confirming product removal. Replaying after a crash
     /// checks both journaled names and never unlinks an unexpected replacement.
     pub fn remove(&self) -> Result<(), String> {
+        parent(&self.link)?;
         self.check_parent()?;
-        let path = &self.link.path;
-        let stage = self.stage();
-        if links::inspect(path)?.is_some() {
-            self.verify(path)?;
-            platform::rename(path, &stage)
-                .map_err(|e| format!("Cannot stage alias removal ({e})"))?;
+        if links::inspect(&self.link.path)?.is_some() {
+            self.hold()?;
         }
+        self.finish()
+    }
+
+    pub(super) fn hold(&self) -> Result<(), String> {
+        self.verify(&self.link.path)?;
+        platform::rename(&self.link.path, &self.stage())
+            .map_err(|e| format!("Cannot stage alias removal ({e})"))?;
+        self.check_hold(false)
+    }
+
+    pub(super) fn check_hold(&self, finished: bool) -> Result<(), String> {
+        self.check_parent()?;
+        if links::inspect(&self.link.path)?.is_some() {
+            return Err("Obsolete alias has been replaced".into());
+        }
+        if !finished || links::inspect(&self.stage())?.is_some() {
+            self.verify(&self.stage())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reinstate(&self) -> Result<(), String> {
+        self.check_parent()?;
+        if links::inspect(&self.stage())?.is_some() {
+            self.check_hold(false)?;
+            platform::rename(&self.stage(), &self.link.path)
+                .map_err(|e| format!("Cannot restore alias ({e})"))?;
+        }
+        self.verify(&self.link.path)
+    }
+
+    pub(super) fn finish(&self) -> Result<(), String> {
+        self.check_hold(true)?;
+        let stage = self.stage();
         if links::inspect(&stage)?.is_some() {
             self.verify(&stage)?;
             links::remove_known(&stage, &self.link)?;
         }
         self.check_parent()?;
-        if links::inspect(path)?.is_some() || links::inspect(&stage)?.is_some() {
+        if links::inspect(&self.link.path)?.is_some() || links::inspect(&stage)?.is_some() {
             return Err("Alias retirement was interrupted by another edit".into());
         }
         Ok(())

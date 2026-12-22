@@ -8,6 +8,55 @@ fn require() -> Edit {
 }
 
 #[test]
+fn journal_replays_only_the_exact_approved_migration_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let s = Store {
+        machine: temp.path().join("machine"),
+        user: temp.path().join("user"),
+        sid: "fixture".into(),
+    };
+    let writer = s.lock().unwrap();
+    let path = s.machine.join("config.toml");
+    let ops = [Migrate {
+        from: Key::new(21, "oracle"),
+        to: Key::new(21, "temurin"),
+    }];
+    let unchanged = Change::prepare(b"", &ops).unwrap();
+    assert!(!unchanged.changed());
+    unchanged.check(&s).unwrap();
+    assert_eq!(unchanged.proposed(&s).unwrap(), Config::default());
+    unchanged.publish(&s, &writer).unwrap();
+    assert!(!path.exists());
+
+    let before = b"# private endpoint\r\ndistribution.overrides.'21' = 'oracle'\r\n";
+    fs::write(&path, before).unwrap();
+    assert!(unchanged.proposed(&s).is_err());
+    let change = Change::prepare(before, &ops).unwrap();
+    let json = serde_json::to_string(&change).unwrap();
+    assert!(!json.contains("private endpoint"));
+    let change: Change = serde_json::from_str(&json).unwrap();
+    assert!(change.changed());
+    change.check(&s).unwrap();
+    let expected = change.proposed(&s).unwrap();
+    assert_eq!(expected.distribution.overrides["21"], "temurin");
+    change.publish(&s, &writer).unwrap();
+    assert!(change.check(&s).is_err());
+    assert_eq!(change.proposed(&s).unwrap(), expected);
+    change.publish(&s, &writer).unwrap();
+    assert_eq!(
+        fs::read_dir(s.machine.join("private/backups"))
+            .unwrap()
+            .count(),
+        1
+    );
+    fs::write(&path, "# unrelated").unwrap();
+    assert!(change.check(&s).is_err());
+    assert!(change.proposed(&s).is_err());
+    assert!(change.publish(&s, &writer).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "# unrelated");
+}
+
+#[test]
 fn initialize_and_save_preserve_comments_and_omitted_automation_mode() {
     assert_eq!(edit("", &[Init]).unwrap(), "schema = 1\n");
     assert!(edit("# keep", &[Init]).is_err());

@@ -1,0 +1,97 @@
+use super::super::tests::{Fake, fixture, sample};
+use super::*;
+
+fn setup(root: &Path) -> (Config, Snapshot, Records, Fake, Support) {
+    let (c, mut s) = fixture(root);
+    let mut r = Fake::default();
+    r.0.insert(
+        "Path".into(),
+        Value {
+            text: r#""a;b";%SystemRoot%;;"#.into(),
+            expand: true,
+        },
+    );
+    let initial = sample(&c, &s, &[], 1, &r).unwrap();
+    execute(&initial, &mut r).unwrap();
+    let mut old = Records::decode(&Default::default()).unwrap();
+    old.machine.links = initial.links;
+    old.machine.active = Some(key(&s.jdks[1]));
+    old.machine.vendor_defaults.push(key(&s.jdks[1]));
+    let mut support = Support::default();
+    for j in &mut s.jdks {
+        j.alias_valid = true;
+        support.lines.insert(key(j), true);
+    }
+    (c, s, old, r, support)
+}
+
+#[test]
+fn switch_both_defaults_then_undo_without_touching_major_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (c, s, old, mut r, support) = setup(tmp.path());
+    let j = &s.jdks[1];
+    let mut next = old.clone();
+    next.machine.links.retain(|l| l.target != j.home);
+    let plan = Departure::prepare(&c, &s, (&old, &mut next), j, &support, false, &r).unwrap();
+    let survivor = &s.jdks[0];
+    assert_eq!(next.machine.active, Some(key(survivor)));
+    assert_eq!(next.machine.vendor_defaults, vec![key(survivor)]);
+    let global = c.links.root.join("current");
+    let vendor = j.alias.parent().unwrap().join("jdk-current");
+    assert!(same_home(&global, &j.home));
+    plan.apply_to(&mut r).unwrap();
+    assert!(same_home(&global, &survivor.home) && same_home(&vendor, &survivor.home));
+    assert!(same_home(&j.alias, &j.home));
+    let journal: Departure = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    journal.undo(&mut r).unwrap();
+    assert!(same_home(&global, &j.home) && same_home(&vendor, &j.home));
+}
+
+#[test]
+fn last_default_clear_preserves_raw_path_and_replays_staged_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (c, mut s, old, mut r, support) = setup(tmp.path());
+    s.jdks.remove(0);
+    let j = &s.jdks[0];
+    let global = c.links.root.join("current");
+    let vendor = j.alias.parent().unwrap().join("jdk-current");
+    let original = r.0.clone();
+    let prepare =
+        |clear| Departure::prepare(&c, &s, (&old, &mut old.clone()), j, &support, clear, &r);
+    assert!(prepare(false).is_err());
+    let plan = prepare(true).unwrap();
+    let bin = global.join("bin");
+    assert!(plan.before_path(&[bin.clone(), bin]).is_err());
+    plan.apply_to(&mut r).unwrap();
+    assert_eq!(r.0["Path"].text, r#""a;b";%SystemRoot%;;"#);
+    assert!(r.0["Path"].expand && !r.0.contains_key("JAVA_HOME"));
+    assert!(!global.exists() && !vendor.exists());
+    assert!(same_home(&j.alias, &j.home));
+    plan.undo(&mut r).unwrap();
+    assert_eq!(r.0, original);
+    assert!(same_home(&global, &j.home) && same_home(&vendor, &j.home));
+    plan.apply_to(&mut r).unwrap();
+    for alias in &plan.obsolete {
+        alias.finish().unwrap();
+        alias.finish().unwrap();
+    }
+    assert!(j.home.is_dir() && !global.exists() && !vendor.exists());
+}
+
+#[test]
+fn unsupported_candidate_unowned_or_manual_references_block_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut c, s, mut old, r, support) = setup(tmp.path());
+    let j = &s.jdks[1];
+    let prepare = |c: &Config, old: &Records, support: &Support| {
+        Departure::prepare(c, &s, (old, &mut old.clone()), j, support, true, &r)
+    };
+    assert!(prepare(&c, &old, &Support::default()).is_err());
+    c.default.strategy = DefaultStrategy::Manual;
+    assert!(prepare(&c, &old, &support).is_err());
+    c.default.strategy = DefaultStrategy::Highest;
+    old.machine
+        .links
+        .retain(|l| l.path != c.links.root.join("current"));
+    assert!(prepare(&c, &old, &support).is_err());
+}

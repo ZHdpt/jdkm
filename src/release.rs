@@ -133,11 +133,7 @@ struct Journal {
     sid: String,
     base: Option<String>,
     next: String,
-    before: String,
-    after: String,
-    withdraw: Option<u32>,
-    stop_track: bool,
-    clear_default: bool,
+    profile: profile::Change,
 }
 
 fn journal(store: &Store) -> PathBuf {
@@ -146,10 +142,6 @@ fn journal(store: &Store) -> PathBuf {
 
 pub fn pending(store: &Store) -> Checked<bool> {
     journal(store).try_exists().map_err(|e| e.to_string())
-}
-
-fn read_profile(store: &Store) -> Checked<Vec<u8>> {
-    Ok(profile::read(&store.machine.join("config.toml"))?.unwrap_or_default())
 }
 
 fn digest(r: &Records) -> Checked<String> {
@@ -180,28 +172,7 @@ pub fn recover(store: &Store, writer: &Writer<'_>) -> Checked<()> {
         if digest(&Records::decode(&view)?)? != j.next {
             return Err("Ownership changed during release recovery".into());
         }
-        let raw = read_profile(store)?;
-        let hash = store::fingerprint(&raw)?;
-        if hash != j.after {
-            if hash != j.before {
-                return Err("The profile changed during release. Restore the reviewed profile before recovery.".into());
-            }
-            let mut ops = vec![];
-            if let Some(n) = j.withdraw {
-                ops.push(Edit::Withdraw(n));
-            }
-            if j.stop_track {
-                ops.push(Edit::StopTrack);
-            }
-            if j.clear_default {
-                ops.push(Edit::ClearDefault);
-            }
-            let desired = profile::edit(utf8(&raw)?, &ops)?;
-            if store::fingerprint(desired.as_bytes())? != j.after {
-                return Err("Release recovery cannot reproduce the approved edit".into());
-            }
-            profile::publish(store, writer, &raw, &desired)?;
-        }
+        j.profile.publish(store, writer)?;
     }
     fs::remove_file(path).map_err(|e| e.to_string())
 }
@@ -242,35 +213,20 @@ fn commit(
     writer: &Writer<'_>,
     base: &store::View,
     next: &Records,
-    before: &[u8],
-    after: &str,
-    changes: &[Edit],
+    profile: profile::Change,
 ) -> Checked<()> {
-    if !writer.protects(store)
-        || store.read()? != *base
-        || read_profile(store)? != before
-        || store.has_other_users()?
-    {
-        return Err("State or profile changed before release. Review again.".into());
+    if !writer.protects(store) || store.read()? != *base || store.has_other_users()? {
+        return Err("State changed before release. Review again.".into());
     }
-    if before == after.as_bytes() {
+    profile.check(store)?;
+    if !profile.changed() {
         return next.publish(writer, base);
     }
     let j = Journal {
         sid: store.sid.clone(),
         base: base.revision.clone(),
         next: digest(next)?,
-        before: store::fingerprint(before)?,
-        after: store::fingerprint(after.as_bytes())?,
-        withdraw: changes.iter().find_map(|e| {
-            if let Edit::Withdraw(n) = e {
-                Some(*n)
-            } else {
-                None
-            }
-        }),
-        stop_track: changes.contains(&Edit::StopTrack),
-        clear_default: changes.contains(&Edit::ClearDefault),
+        profile,
     };
     store::save(&journal(store), &j)?;
     next.publish(writer, base)?;
@@ -293,7 +249,7 @@ pub fn release(
     if packages::pending(store)? || repair::pending(store)? {
         return Err("Resolve pending operations before release".into());
     }
-    if Config::parse(utf8(before)?)? != *c || read_profile(store)? != before {
+    if Config::parse(utf8(before)?)? != *c {
         return Err("Release requires the unchanged machine profile".into());
     }
     let base = store.read()?;
@@ -311,7 +267,8 @@ pub fn release(
         .ok_or("No managed JDK for this request")?;
     let live = verify(&records, c, k, &host::capture()?)?;
     let changes = edits(c, &records, k, requirement, stop_track, clear_default)?;
-    let after = profile::edit(utf8(before)?, &changes)?;
+    let profile = profile::Change::prepare(before, &changes)?;
+    profile.check(store)?;
     let mut next = records.clone();
     next.release(k)?;
     let saved = records.machine.selection.as_ref();
@@ -380,7 +337,7 @@ pub fn release(
         };
         report.plan.actions.push(action("save", "profile", change));
     }
-    if !changes.is_empty() {
+    if profile.changed() {
         report.plan.warnings.push(Diagnostic::warning(
             "profile.changed",
             "Profile changes require re-enrollment of any schedule.",
@@ -390,7 +347,7 @@ pub fn release(
         if verify(&records, c, k, &host::capture()?)? != live {
             return Err("Target changed before release. Review again.".into());
         }
-        let outcome = match commit(store, writer, &base, &next, before, &after, &changes) {
+        let outcome = match commit(store, writer, &base, &next, profile) {
             Ok(()) => "verified",
             Err(reason) => {
                 report.exit_code = 4;

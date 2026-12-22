@@ -5,7 +5,7 @@ use crate::host::Host;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-struct Fake(BTreeMap<String, Value>);
+pub(super) struct Fake(pub(super) BTreeMap<String, Value>);
 impl Registry for Fake {
     fn read(&self, name: &str) -> Result<Option<Value>, String> {
         Ok(self.0.get(name).cloned())
@@ -21,7 +21,7 @@ impl Registry for Fake {
     fn notify(&self) {}
 }
 
-fn fixture(root: &Path) -> (Config, Snapshot) {
+pub(super) fn fixture(root: &Path) -> (Config, Snapshot) {
     let mut c = Config::default();
     c.links.root = root.join("Program Files/jdkm");
     let host = Host {
@@ -49,7 +49,7 @@ fn fixture(root: &Path) -> (Config, Snapshot) {
     (c, s)
 }
 
-fn sample(
+pub(super) fn sample(
     c: &Config,
     s: &Snapshot,
     links: &[OwnedLink],
