@@ -22,11 +22,17 @@ pub enum Request {
     /// Add an eligible major. Preview unless --apply is supplied.
     Install {
         major: u32,
+        /// Also save this LTS and vendor in the machine profile.
+        #[arg(long)]
+        save: bool,
         #[arg(long)]
         vendor: Option<String>,
     },
     /// Preview local ownership selection without changing any resources.
     Adopt {
+        /// Also save this LTS and vendor in the machine profile.
+        #[arg(long, conflicts_with = "all")]
+        save: bool,
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         major: Option<u32>,
         #[arg(long, conflicts_with = "vendor")]
@@ -51,6 +57,12 @@ pub enum Request {
 }
 
 impl Request {
+    pub fn save(&self) -> bool {
+        matches!(
+            self,
+            Self::Install { save: true, .. } | Self::Adopt { save: true, .. }
+        )
+    }
     pub fn name(&self) -> &'static str {
         match self {
             Self::Search { .. } => "search",
@@ -73,7 +85,7 @@ impl Request {
                 vendor,
                 diagnostics,
             },
-            Self::Install { major, vendor } => Intent::Install { major, vendor },
+            Self::Install { major, vendor, .. } => Intent::Install { major, vendor },
             Self::Adopt {
                 major,
                 vendor,
@@ -102,6 +114,7 @@ pub fn run(
     json: bool,
 ) -> Result<u8, (u8, String)> {
     let operation = req.name();
+    let save = req.save();
     let intent = req.intent();
     intent.validate(c).map_err(|e| (2, e))?;
     let local = matches!(intent, Intent::Adopt { .. } | Intent::Repair);
@@ -117,7 +130,15 @@ pub fn run(
         .map_err(|e| (2, e))?;
     let (snapshot, track, _) = ownership::inventory(c, &host::capture().map_err(|e| (3, e))?);
     let prepared = zhdpt_jdkm::plan::prepare(c, &snapshot, track.as_ref(), &intent, offline);
-    let plan = prepared.plan;
+    let mut plan = prepared.plan;
+    if save {
+        zhdpt_jdkm::requirement::preview(
+            &mut plan,
+            &intent,
+            &snapshot,
+            &super::profile_bytes().map_err(|e| (3, e))?,
+        );
+    }
     let online = prepared.online;
     let code = if plan.blockers.is_empty() { 0 } else { 3 };
     let mut out = io::stdout().lock();

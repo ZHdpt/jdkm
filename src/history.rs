@@ -59,7 +59,7 @@ impl From<&Action> for Item {
         };
         Self {
             kind: match action.kind {
-                "install" | "update" | "retire" | "repair" | "remove" => action.kind,
+                "install" | "update" | "retire" | "repair" | "remove" | "save" => action.kind,
                 _ => "other",
             }
             .into(),

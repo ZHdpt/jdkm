@@ -128,7 +128,7 @@ The read-only planner combines the inventory with exact WinGet offers and dated 
 
 | Milestone | Acceptance examples | Status |
 | --- | --- | --- |
-| M7 · Configuration and visibility | Inspect effective settings and origins, validate, initialize, export, explain a major and save an explicit requirement. Exercise comments, redaction, concurrent edits and task invalidation. | Planned |
+| M7 · Configuration and visibility | Inspect effective settings and origins, validate, initialize, export, explain a major and save an explicit requirement. Exercise comments, redaction, concurrent edits and task invalidation. | Implemented. 188 Windows and 184 Ubuntu tests. Read-only profile, export, explanation and save preview checked on six managed JDKs. Live profile writes pending. |
 | M8 · Release and restoration | Simulate externally removed Oracle 21, replacement MSI and incomplete evidence. Match preview to apply, review the requirement, release or restore without replay. Test prompt and unattended policy boundaries. | Planned |
 | M9 · Shared removal | Isolate exact targeting, approvals, integration staging and recoverable execution from D2 retirement decisions. Retain RC2 safeguards under failure, restart and re-entry. | Planned |
 | M10 · Explicit uninstall | Exercise one unambiguous managed target, pins, requirements, active track, fallback defaults, last JDK and shared references. No unattended expansion. | Planned |

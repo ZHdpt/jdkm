@@ -57,8 +57,12 @@ pub(crate) fn rank(config: &Config, keys: &[(Key, bool)]) -> Option<usize> {
 }
 
 /// A designation is independent of whether a particular vendor still services a build.
-pub(crate) fn designated_lts(jdk: &Jdk) -> bool {
-    matches!(jdk.major, 8 | 11 | 17 | 21 | 25)
+pub(crate) fn known_lts(major: u32) -> bool {
+    matches!(major, 8 | 11 | 17 | 21 | 25)
+}
+
+pub fn designated_lts(jdk: &Jdk) -> bool {
+    known_lts(jdk.major)
         || jdk
             .runtime_version
             .as_deref()

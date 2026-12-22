@@ -10,6 +10,7 @@ use zhdpt_jdkm::inspect;
 use zhdpt_jdkm::now;
 use zhdpt_jdkm::{Snapshot, config::Config, host, ownership, paths, repair::Job};
 mod preview;
+mod settings;
 mod workflow;
 
 #[derive(Parser)]
@@ -46,6 +47,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect or initialize the JDKM profile.
+    Config {
+        #[command(subcommand)]
+        command: settings::Request,
+    },
+    /// Explain management, requirements and package options for a major.
+    Explain { major: u32 },
     /// Manage opt-in Windows Task Scheduler maintenance for this account.
     Schedule {
         #[command(subcommand)]
@@ -94,6 +102,8 @@ enum MavenCommand {
 impl Command {
     fn name(&self) -> &'static str {
         match self {
+            Self::Config { command } => command.name(),
+            Self::Explain { .. } => "explain",
             Self::Schedule { command } => command.name(),
             Self::History { .. } => "history",
             Self::Setup { .. } => "setup",
@@ -171,6 +181,8 @@ fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
         .iter()
         .filter(|d| match command {
             Command::Preview(_)
+            | Command::Config { .. }
+            | Command::Explain { .. }
             | Command::Default(_)
             | Command::Setup { .. }
             | Command::History { .. }
@@ -211,17 +223,18 @@ fn render(out: &mut dyn Write, command: &Command, s: &Snapshot, report: &Value) 
     if matches!(command, Command::List | Command::Doctor) {
         writeln!(
             out,
-            "{:>5}  {:<8}  {:<16}  {:<13}  {:<7}  HOME",
-            "MAJOR", "VENDOR", "JAVA VERSION", "STATUS", "ALIAS"
+            "{:>5}  {:<8}  {:<16}  {:<13}  {:<8}  {:<7}  HOME",
+            "MAJOR", "VENDOR", "JAVA VERSION", "STATUS", "REQUIRED", "ALIAS"
         )?;
-        for j in &s.jdks {
+        for (i, j) in s.jdks.iter().enumerate() {
             writeln!(
                 out,
-                "{:>5}  {:<8}  {:<16}  {:<13}  {:<7}  {}",
+                "{:>5}  {:<8}  {:<16}  {:<13}  {:<8}  {:<7}  {}",
                 j.major,
                 j.vendor,
                 j.version,
                 if j.managed { "managed" } else { &j.status },
+                report["jdks"][i]["requirement"].as_str().unwrap_or("-"),
                 if j.alias_valid { "valid" } else { "invalid" },
                 j.home.display()
             )?;
@@ -373,7 +386,12 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
         return workflow::run(&cli, config, workflow::Local::Setup);
     }
     let command = cli.command.take().unwrap_or(Command::List);
+    if matches!(&command, Command::Preview(req) if req.save()) && cli.config.is_some() {
+        return Err((2, "--save requires the default machine profile".into()));
+    }
     match command {
+        Command::Config { command } => return settings::run(&cli, config, &command),
+        Command::Explain { major } => return settings::explain(&cli, config, major),
         Command::Schedule { command } => return workflow::schedule::run(&cli, config, command),
         Command::History { last, failed } => return workflow::history(&cli, &config, last, failed),
         Command::Preview(
@@ -382,7 +400,7 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
             | preview::Request::Maintain { .. }),
         ) if cli.apply => {
             let retire = matches!(req, preview::Request::Maintain { retire: true });
-            return workflow::packages(&cli, config, req.name(), req.intent(), retire);
+            return workflow::packages(&cli, config, req.name(), req.save(), req.intent(), retire);
         }
         Command::Setup { empty: true } => return workflow::empty(&cli, config),
         Command::Default(args) => {
@@ -396,7 +414,11 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
             return workflow::run(&cli, config, workflow::Local::Manage(Job::Repair));
         }
         Command::Preview(req @ preview::Request::Adopt { .. }) => {
-            return workflow::run(&cli, config, workflow::Local::Adopt(req.intent()));
+            return workflow::run(
+                &cli,
+                config,
+                workflow::Local::Adopt(req.save(), req.intent()),
+            );
         }
         _ => {}
     }
@@ -417,13 +439,22 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
         return Err((2,"Inventory commands are always local. Proxy and preview switches apply to catalog operations.".into()));
     }
     let machine = host::capture().map_err(|msg| (3, msg))?;
-    let (snapshot, _, saved) = ownership::inventory(&mut config, &machine);
+    let (snapshot, track, saved) = ownership::inventory(&mut config, &machine);
     let mut result = report(&command, &snapshot).map_err(|_| {
         (
             4,
             "Cannot encode inventory. A local path contains invalid Unicode.".into(),
         )
     })?;
+    if let Some(rows) = result["jdks"].as_array_mut() {
+        for (row, j) in rows.iter_mut().zip(&snapshot.jdks) {
+            row["requirement"] = json!(zhdpt_jdkm::requirement::reason(
+                &config,
+                track.as_ref(),
+                &ownership::key(j)
+            ));
+        }
+    }
     if let Some(current) = result.get_mut("current") {
         current["policy_source"] = if saved { "state" } else { "profile" }.into();
     }

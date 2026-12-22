@@ -116,7 +116,7 @@ try {
             'DEPENDENCIES.md' = $inventory
         }
         foreach ($note in Get-ChildItem -LiteralPath docs -File | Sort-Object Name) {
-            if ($note.Name -match '^(m[1-5]|design|roadmap|field-test|qualification)\.md$') { $files.Add("docs/$($note.Name)", $note.FullName) }
+            if ($note.Name -match '^(m[1-5]|design|roadmap|field-test|qualification|configuration)\.md$' -or $note.Name -eq 'configuration-reference.toml') { $files.Add("docs/$($note.Name)", $note.FullName) }
         }
         $lines = @(
             "# $($project.name) $version dependencies"

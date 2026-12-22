@@ -250,6 +250,10 @@ impl Store {
 }
 
 impl Writer<'_> {
+    pub(crate) fn protects(&self, store: &Store) -> bool {
+        std::ptr::eq(self.store, store)
+    }
+
     /// Revocation must not depend on committing a new ownership revision.
     /// An unrelated interrupted installer can require the existing revision.
     pub fn set_enrollment(&self, grant: Option<&crate::tasks::Enrollment>) -> Result<(), String> {
@@ -482,7 +486,7 @@ pub fn fingerprint(bytes: &[u8]) -> Result<String, String> {
     Ok(format!("fixture-{sum:016x}"))
 }
 
-fn check_path(path: &Path) -> Result<(), String> {
+pub(crate) fn check_path(path: &Path) -> Result<(), String> {
     if !is_local(path)
         || path
             .components()

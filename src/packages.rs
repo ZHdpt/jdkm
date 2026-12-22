@@ -486,6 +486,18 @@ pub fn apply(
     enrolled: Option<&Key>,
     authority: &Authority<'_>,
 ) -> Checked<Report> {
+    apply_with_save(store, writer, profile, intent, enrolled, None, authority)
+}
+
+pub fn apply_with_save(
+    store: &Store,
+    writer: &Writer<'_>,
+    profile: &Config,
+    intent: &Intent,
+    enrolled: Option<&Key>,
+    save: Option<Vec<u8>>,
+    authority: &Authority<'_>,
+) -> Checked<Report> {
     if pending(store)? {
         return Err("A package operation requires repair --apply before further work".into());
     }
@@ -518,6 +530,9 @@ pub fn apply(
         return Ok(result);
     }
     let maintain = matches!(intent, Intent::Maintain);
+    let saved = save
+        .map(|before| crate::requirement::Change::prepare(intent, &s, &result.plan.actions, before))
+        .transpose()?;
     let successor = result.plan.successor.clone();
     let support = Support::from_catalog(&catalog, now());
     let mut client = None;
@@ -567,6 +582,17 @@ pub fn apply(
                 result.exit_code = if pending(store)? { 4 } else { 3 };
             }
             result.plan.blockers.push(reason);
+        }
+    }
+    if result.exit_code == 0
+        && let Some(change) = saved
+    {
+        match (authority.check)().and_then(|_| change.commit(store, writer, &c)) {
+            Ok(row) => result.plan.actions.push(row),
+            Err(reason) => {
+                result.plan.blockers.push(reason);
+                result.exit_code = 4;
+            }
         }
     }
     result.finish();

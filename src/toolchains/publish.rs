@@ -75,7 +75,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn replace(path: &Path, new: &Path, capture: &Path) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, new: &Path, capture: &Path) -> io::Result<()> {
     use std::{os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
     let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
@@ -100,7 +100,7 @@ fn replace(path: &Path, new: &Path, capture: &Path) -> io::Result<()> {
 
 // Portable fixture implementation. Only Windows provides live integration.
 #[cfg(not(windows))]
-fn replace(path: &Path, new: &Path, capture: &Path) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, new: &Path, capture: &Path) -> io::Result<()> {
     fs::hard_link(path, capture)?;
     fs::rename(new, path)
 }

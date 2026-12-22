@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod publish;
+pub(crate) mod publish;
 mod retire;
 pub use publish::apply;
 pub use retire::{RetirementXml, retire, undo_retirement};

@@ -25,7 +25,7 @@ pub enum Uniqueness {
 // have the same semantics, including nested Maven metadata settings.
 macro_rules! section {
     ($name:ident { $($field:ident: $ty:ty = $value:expr),* $(,)? }) => {
-        #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+        #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
         #[serde(default, deny_unknown_fields)]
         pub struct $name {
             $(pub $field: $ty,)*

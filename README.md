@@ -1,6 +1,6 @@
 # zhdpt jdkm
 
-**1.0.0-rc.2 development candidate · 20 December 2026 · Exact retirement for two tested JDK 26 products**
+**1.0.0-rc.3 development build · Managed JDK lifecycle**
 
 `jdkm` is a Rust CLI for maintaining multiple JDKs on **Windows 10 22H2 x64 and Windows 11 x64**. Inspect Oracle and Eclipse Temurin installations, preview WinGet updates, enroll existing resources and repair stable paths, environment settings and Maven toolchains. Installations, patches and tracked feature updates are available for disposable testing. Only two [exact MSI products](docs/qualification.md#qualified-products) qualify for retirement on the tested Windows and WinGet builds. Scheduling remains opt-in and defaults to `patch`.
 
@@ -26,6 +26,12 @@ No setup or elevation is required for inspection. Existing resources stay unmana
 ```
 
 The last command previews adoption. **Bare `jdkm` can now start an interactive setup review.** Read the [M3 operator guide](docs/m3.md) before using `--apply`. See the [release notes and compatibility limits](docs/m6.md) before testing on a disposable desktop. Scheduling starts disabled.
+
+## Profile and ownership
+
+`jdkm config show` displays effective values and their sources. Check a local profile with `jdkm config validate --config .\trial.toml`. Preview `jdkm config init` before interactive creation, or use `jdkm config export` to review portable requirements. `jdkm explain 21` includes online package evidence. Use `--offline` for a local explanation.
+
+A managed installation is patched without an explicit requirement. To persist a single LTS and vendor, preview `jdkm adopt 21 --vendor oracle --save` or `jdkm install 17 --vendor temurin --save` and review the profile change before adding `--apply`. Keep the [configuration guide](docs/configuration.md) handy. Profile edits require new schedule enrollment.
 
 ## Project documents
 

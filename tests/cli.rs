@@ -1,6 +1,14 @@
 //! Command contract tests. The child has no WinGet, Java or Maven on PATH.
 use serde_json::Value;
 use std::process::{Command, Output};
+use zhdpt_jdkm::{
+    config::Config,
+    host::Host,
+    ownership::{self, Records},
+    plan::Intent,
+    repair::{self, Job, Support},
+    store::Store,
+};
 
 fn run(args: &[&str], dir: &std::path::Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_jdkm"))
@@ -111,9 +119,32 @@ fn invalid_inputs_exit_two_before_inspection() {
     );
 }
 
+const MISSING_USER: &str = "Published Maven ownership is missing";
+
+// Windows resolves ProgramData through Known Folders independently of the
+// child's environment override. An enrolled account's machine record can
+// therefore point at a user generation absent from the temporary profile.
+// Never read the development user's own Maven state or create a live writer.
+fn projected_user_missing(dir: &std::path::Path) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut store = ownership::live_store().unwrap();
+    store.user = dir.join("AppData/Local/zhdpt/jdkm");
+    match store.read() {
+        Ok(_) => false,
+        Err(reason) => {
+            assert!(store.machine.join("state.json").is_file());
+            assert_eq!(reason, MISSING_USER);
+            true
+        }
+    }
+}
+
 #[test]
 fn offline_previews_never_infer_state_or_request_a_package() {
     let tmp = tempfile::tempdir().unwrap();
+    let missing_user = projected_user_missing(tmp.path());
     for (op, expected) in [
         ("search --major 21", 3),
         ("install 21", 3),
@@ -135,7 +166,21 @@ fn offline_previews_never_infer_state_or_request_a_package() {
                 && result["warnings"].as_array().unwrap().iter().any(|d| {
                     d["code"] == "registry.partial" || d["code"] == "registry.unavailable"
                 });
-            let expected = if incomplete { 3 } else { expected };
+            let strict = matches!(
+                op,
+                "adopt --all --links --maven"
+                    | "repair"
+                    | "maven sync"
+                    | "default 17 --vendor temurin"
+            );
+            let expected = if strict && missing_user {
+                assert_eq!(result["blockers"], serde_json::json!([MISSING_USER]));
+                3
+            } else if incomplete {
+                3
+            } else {
+                expected
+            };
             assert_eq!(output.status.code(), Some(expected), "{op} {result}");
             assert_eq!(result["mode"], "preview");
             assert_eq!(result["exit_code"], expected);
@@ -147,6 +192,57 @@ fn offline_previews_never_infer_state_or_request_a_package() {
         assert!(result["actions"].as_array().unwrap().is_empty());
     }
     assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn local_previews_distinguish_a_fresh_desktop_from_lost_user_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store {
+        machine: tmp.path().join("machine"),
+        user: tmp.path().join("first-user"),
+        sid: "fixture".into(),
+    };
+    let mut config = Config::default();
+    config.links.root = tmp.path().join("links");
+    let host = Host {
+        program_files: tmp.path().join("packages"),
+        user_home: Some(tmp.path().join("profile")),
+        ..Default::default()
+    };
+    let fresh = store.read().unwrap();
+    let records = Records::decode(&fresh).unwrap();
+    let snapshot = records.observe(&config, &host);
+    let adoption = records.adoption(
+        &config,
+        &snapshot,
+        &Intent::Adopt {
+            major: None,
+            vendor: None,
+            links: true,
+            maven: true,
+        },
+    );
+    assert!(adoption.blockers.is_empty() && adoption.actions.is_empty());
+    let propose = |job: &Job| {
+        repair::propose(
+            &config,
+            &snapshot,
+            &records,
+            job,
+            &Support::default(),
+            ("", None),
+        )
+    };
+    for job in [Job::Repair, Job::Sync] {
+        assert!(propose(&job).unwrap().actions.is_empty());
+    }
+    assert!(propose(&Job::Default(None)).is_err());
+    assert_eq!(tmp.path().read_dir().unwrap().count(), 0);
+    records.publish(&store.lock().unwrap(), &fresh).unwrap();
+    assert!(store.read().unwrap().user.is_some());
+    store.user = tmp.path().join("empty-profile");
+    assert_eq!(store.read().unwrap_err(), MISSING_USER);
+    assert!(!store.user.exists());
 }
 
 #[test]

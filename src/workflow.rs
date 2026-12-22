@@ -52,14 +52,14 @@ impl Selection {
 
 pub enum Local {
     Setup,
-    Adopt(Intent),
+    Adopt(bool, Intent),
     Manage(Job),
 }
 impl Local {
     fn name(&self) -> &'static str {
         match self {
             Self::Setup => "setup",
-            Self::Adopt(_) => "adopt",
+            Self::Adopt(..) => "adopt",
             Self::Manage(Job::Repair) => "repair",
             Self::Manage(Job::Default(_)) => "default",
             Self::Manage(Job::Sync) => "maven sync",
@@ -188,7 +188,7 @@ fn read_choice(
 }
 
 type Failure = (u8, String);
-type ResultCode = Result<u8, Failure>;
+pub(crate) type ResultCode = Result<u8, Failure>;
 fn blocked(e: String) -> Failure {
     (3, e)
 }
@@ -290,6 +290,7 @@ impl Context<'_> {
         old: &Records,
         intent: &Intent,
         initial: bool,
+        save: bool,
     ) -> Result<Vec<Action>, Failure> {
         let c = old.effective(&self.profile);
         let h = host::capture().map_err(blocked)?;
@@ -324,13 +325,31 @@ impl Context<'_> {
         if !p.blockers.is_empty() {
             return Err(blocked(p.blockers.join(". ")));
         }
-        let selected = if initial {
+        let mut selected = if initial {
             platform::check_operator().map_err(blocked)?;
             read_choice(&mut io::stdin().lock(), &mut io::stdout().lock(), &p).map_err(blocked)?
         } else {
             p.actions
         };
         let approval = old.selection(&c, &s, &selected).map_err(blocked)?;
+        let saved = if save {
+            let adopted = approval.observe(&c, &h);
+            let before = super::profile_bytes().map_err(blocked)?;
+            if Config::parse(
+                std::str::from_utf8(&before).map_err(|_| blocked("Invalid profile".into()))?,
+            )
+            .map_err(blocked)?
+                != self.profile
+            {
+                return Err(blocked("Profile changed during approval".into()));
+            }
+            Some(
+                zhdpt_jdkm::requirement::Change::prepare(intent, &adopted, &[], before)
+                    .map_err(blocked)?,
+            )
+        } else {
+            None
+        };
         let lock = self.lock(&h)?;
         let fresh = old.observe(&c, &host::capture().map_err(blocked)?);
         let rechecked = old.adoption(&c, &fresh, intent);
@@ -355,6 +374,10 @@ impl Context<'_> {
             platform::managed_home(&j.home).map_err(blocked)?;
         }
         publish_approval(|| approval.publish(&lock, view))?;
+        if let Some(change) = saved {
+            let action = change.commit(&self.store, &lock, &c).map_err(failed)?;
+            selected.push(action);
+        }
         Ok(selected)
     }
 
@@ -522,6 +545,7 @@ pub fn packages(
     cli: &Cli,
     profile: Config,
     name: &'static str,
+    save: bool,
     intent: Intent,
     retire: bool,
 ) -> ResultCode {
@@ -556,17 +580,22 @@ pub fn packages(
         first,
         interactive(cli),
         || {
-            ctx.commit_selection(&view, &records, &all(), true)?;
+            ctx.commit_selection(&view, &records, &all(), true, false)?;
             Ok(())
         },
         || {
             let lock = ctx.lock(&host::capture().map_err(blocked)?)?;
-            let outcome = zhdpt_jdkm::packages::apply(
+            let outcome = zhdpt_jdkm::packages::apply_with_save(
                 &ctx.store,
                 &lock,
                 &c,
                 &intent,
                 records.machine.track.as_ref(),
+                if save {
+                    Some(super::profile_bytes().map_err(blocked)?)
+                } else {
+                    None
+                },
                 &Authority {
                     check: &|| {
                         if super::load_config(cli.config.as_deref())? != ctx.profile {
@@ -709,7 +738,7 @@ pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
     let name = local.name();
     let local_only = matches!(
         local,
-        Local::Adopt(_) | Local::Setup | Local::Manage(Job::Sync)
+        Local::Adopt(..) | Local::Setup | Local::Manage(Job::Sync)
     );
     if (cli.offline || local_only) && (cli.proxy.is_some() || cli.no_proxy) {
         return Err(invalid("Proxy switches require an online operation".into()));
@@ -718,7 +747,7 @@ pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
         .network
         .route(cli.proxy.as_deref(), cli.no_proxy)
         .map_err(invalid)?;
-    if let Local::Adopt(ref intent) = local {
+    if let Local::Adopt(_, ref intent) = local {
         intent.validate(&profile).map_err(invalid)?;
     }
     let store = ownership::live_store().map_err(blocked)?;
@@ -741,7 +770,7 @@ pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
             apply && first,
             interactive(cli),
             || {
-                ctx.commit_selection(&view, &records, &all(), true)?;
+                ctx.commit_selection(&view, &records, &all(), true, false)?;
                 eprintln!("Setup committed. Continuing the requested local operation.");
                 Ok(())
             },
@@ -753,10 +782,16 @@ pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
             return Err(initialization_required());
         }
         let intent = match &local {
-            Local::Adopt(a) => a,
+            Local::Adopt(_, a) => a,
             _ => &all(),
         };
-        let selected = ctx.commit_selection(&view, &records, intent, first)?;
+        let selected = ctx.commit_selection(
+            &view,
+            &records,
+            intent,
+            first,
+            matches!(local, Local::Adopt(true, _)),
+        )?;
         report["actions"] = json!(
             selected
                 .into_iter()
@@ -770,10 +805,18 @@ pub fn run(cli: &Cli, profile: Config, local: Local) -> ResultCode {
     }
     match local {
         Local::Manage(_) => unreachable!(),
-        Local::Adopt(intent) => {
+        Local::Adopt(save, intent) => {
             let c = records.effective(&ctx.profile);
             let s = records.observe(&c, &host::capture().map_err(blocked)?);
             let mut p = records.adoption(&c, &s, &intent);
+            if save {
+                zhdpt_jdkm::requirement::preview(
+                    &mut p,
+                    &intent,
+                    &s,
+                    &super::profile_bytes().map_err(blocked)?,
+                );
+            }
             p.warnings.extend(s.diagnostics.into_iter().filter(|d| {
                 d.code.starts_with("maven.")
                     || d.code.starts_with("inventory.")
