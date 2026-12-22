@@ -1,5 +1,6 @@
 //! CLI orchestration for approval, setup and local maintenance.
 use super::Cli;
+pub mod reconcile;
 pub mod schedule;
 use clap::Args;
 use serde_json::{Value, json};
@@ -271,6 +272,20 @@ impl Context<'_> {
             return Ok(lock);
         }
         repair::recover(&self.store, &lock).map_err(failed)?;
+        if zhdpt_jdkm::release::pending(&self.store).map_err(blocked)? {
+            if self.operation != "repair" || self.cli.config.is_some() {
+                return Err(blocked(
+                    "Resume the interrupted release with repair --apply using the machine profile."
+                        .into(),
+                ));
+            }
+            zhdpt_jdkm::release::recover(&self.store, &lock).map_err(failed)?;
+            if super::load_config(None).map_err(blocked)? != self.profile {
+                return Err(blocked(
+                    "Recovered release and changed profile. Preview repair again.".into(),
+                ));
+            }
+        }
         if zhdpt_jdkm::packages::pending(&self.store).map_err(blocked)? {
             if self.operation != "repair" {
                 return Err(blocked(
@@ -493,6 +508,9 @@ fn write_report(cli: &Cli, r: Value) -> ResultCode {
                     a["target"]["vendor"].as_str().unwrap_or("-"),
                     a["target"]["major"]
                 )?;
+                if let Some(reason) = a["reason"].as_str() {
+                    writeln!(out, "  {reason} ({})", a["outcome"].as_str().unwrap_or("-"))?;
+                }
             } else if let Some(version) = a["to"].as_str() {
                 writeln!(
                     out,

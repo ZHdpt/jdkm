@@ -69,6 +69,8 @@ fn invalid_inputs_exit_two_before_inspection() {
         &["--config", "missing.toml", "--json", "list"][..],
         &["doctor", "--apply", "--json"],
         &["history", "--apply", "--json"],
+        &["restore", "21", "--offline", "--json"],
+        &["release", "21", "--no-proxy", "--json"],
         &["history", "--last", "0", "--json"],
         &["schedule", "status", "--apply", "--json"],
         &["schedule", "enable", "--mode", "unsafe", "--json"],

@@ -45,6 +45,7 @@ section!(Config {
     distribution: Distribution = Distribution::default(),
     policy: Policy = Policy::default(),
     retention: Retention = Retention::default(),
+    reconciliation: Reconciliation = Reconciliation::default(),
     default: DefaultSelection = DefaultSelection::default(),
     environment: Environment = Environment::default(),
     links: Links = Links::default(),
@@ -80,6 +81,10 @@ section!(Policy {
     feature_major: Option<u32> = None,
     feature_vendor: Option<String> = None,
     retirement: String = "explicit".into(),
+});
+
+section!(Reconciliation {
+    missing: String = "prompt".into(),
 });
 
 section!(Retention {
@@ -290,6 +295,11 @@ impl Config {
             return Err("environment requires machine scope and first PATH position".into());
         }
         self.validate_selection()?;
+        choice(
+            "reconciliation.missing",
+            &self.reconciliation.missing,
+            &["prompt", "defer", "restore"],
+        )?;
         self.links.validate()?;
         self.maven.validate()?;
         choice(

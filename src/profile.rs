@@ -9,6 +9,7 @@ use toml::de::DeTable;
 
 mod publish;
 pub use publish::publish;
+pub(crate) use publish::read;
 
 #[cfg(test)]
 mod tests;

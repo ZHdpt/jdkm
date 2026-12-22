@@ -15,7 +15,7 @@ use std::{
 
 const CHANGED: &str = "Configuration changed during review. Refresh the preview.";
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     store::check_path(path)?;
     let file = match fs::File::open(path) {
         Ok(file) => file,

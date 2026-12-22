@@ -30,25 +30,24 @@ pub fn roots(files: &Path) -> [(String, PathBuf); 2] {
     ]
 }
 
-impl Registration {
-    // Other uninstall keys may use similar display names. Require a complete
-    // Windows Installer product code before suggesting a registration match.
-    fn has_product_code(&self) -> bool {
-        self.product_code
-            .strip_prefix('{')
-            .and_then(|value| value.strip_suffix('}'))
-            .is_some_and(|guid| {
-                guid.len() == 36
-                    && guid.bytes().enumerate().all(|(i, byte)| {
-                        if matches!(i, 8 | 13 | 18 | 23) {
-                            byte == b'-'
-                        } else {
-                            byte.is_ascii_hexdigit()
-                        }
-                    })
-            })
-    }
+// Require a complete Windows Installer product code for both registration
+// matching and subsequent checks for the absence of an owned product.
+pub(crate) fn is_product_code(code: &str) -> bool {
+    code.strip_prefix('{')
+        .and_then(|value| value.strip_suffix('}'))
+        .is_some_and(|guid| {
+            guid.len() == 36
+                && guid.bytes().enumerate().all(|(i, byte)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        byte == b'-'
+                    } else {
+                        byte.is_ascii_hexdigit()
+                    }
+                })
+        })
+}
 
+impl Registration {
     // Use the same vendor-specific mapping for adoption and update previews.
     fn matches_release(&self, jdk: &Home) -> bool {
         let label = match (jdk.vendor.as_str(), self.publisher.as_str()) {
@@ -82,7 +81,7 @@ impl Registration {
             build: runtime.build.or(display.build),
             ..runtime
         };
-        self.has_product_code()
+        is_product_code(&self.product_code)
             && display.agrees_with(actual)
             && crate::catalog::matches_package(&jdk.vendor, observed, packaged)
     }

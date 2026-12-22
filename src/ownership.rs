@@ -16,23 +16,25 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+mod reconcile;
+
 type Checked<T> = Result<T, String>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Product {
-    key: Key,
-    code: String,
-    version: String,
-    home: PathBuf,
-    runtime: Option<String>,
+pub struct Recorded {
+    pub key: Key,
+    pub code: String,
+    pub version: String,
+    pub home: PathBuf,
+    pub runtime: Option<String>,
 }
 
 pub fn key(j: &Jdk) -> Key {
     Key::new(j.major, &j.vendor)
 }
 
-impl Product {
+impl Recorded {
     fn identify(j: &Jdk) -> Option<Self> {
         let reg = j.registration.as_ref()?;
         (j.status == "candidate").then(|| Self {
@@ -49,7 +51,7 @@ impl Product {
 #[serde(deny_unknown_fields)]
 pub struct Machine {
     schema: u32,
-    packages: Vec<Product>,
+    pub packages: Vec<Recorded>,
     pub links: Vec<OwnedLink>,
     pub selection: Option<DefaultSelection>,
     pub active: Option<Key>,
@@ -84,7 +86,7 @@ pub fn live_store() -> Checked<Store> {
 
 impl Records {
     pub(crate) fn forget_retired(&mut self, j: &Jdk) -> Checked<()> {
-        let identity = Product::identify(j).ok_or("Missing retirement product")?;
+        let identity = Recorded::identify(j).ok_or("Missing retirement product")?;
         let index = self
             .machine
             .packages
@@ -99,7 +101,7 @@ impl Records {
 
     /// Called only with an installation verified against a specific operation.
     pub(crate) fn record_installation(&mut self, j: &Jdk, prior: Option<&str>) -> Checked<()> {
-        let observed = Product::identify(j).ok_or("Cannot identify the installed product")?;
+        let observed = Recorded::identify(j).ok_or("Cannot identify the installed product")?;
         if self.machine.packages.iter().any(|p| {
             p.key != observed.key && (p.code == observed.code || same_path(&p.home, &observed.home))
         }) {
@@ -199,7 +201,7 @@ impl Records {
             let matching = s
                 .jdks
                 .iter_mut()
-                .find(|j| Product::identify(j).as_ref() == Some(product));
+                .find(|j| Recorded::identify(j).as_ref() == Some(product));
             if !partial && let Some(j) = matching {
                 j.managed = true;
             } else {
@@ -211,6 +213,15 @@ impl Records {
                     ),
                 ));
             }
+        }
+        for product in self.missing(c, host, &s) {
+            s.diagnostics.push(Diagnostic::warning(
+                "ownership.missing",
+                format!(
+                    "{} {} (MSI {}) is missing. Review restore or release before maintenance.",
+                    product.key.vendor, product.key.major, product.version
+                ),
+            ));
         }
         if c.maven.enabled {
             for r in self.entries(c) {
@@ -295,7 +306,7 @@ impl Records {
                 .iter()
                 .find(|j| key(j) == a.target && j.status == "candidate")
                 .ok_or("Selected JDK has changed")?;
-            let id = Product::identify(j).ok_or("Unverified JDK registration")?;
+            let id = Recorded::identify(j).ok_or("Unverified JDK registration")?;
             let owned = next.machine.packages.contains(&id);
             match a.kind {
                 "adopt" if !owned => {

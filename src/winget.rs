@@ -166,6 +166,13 @@ impl Winget {
         Ok(())
     }
 
+    pub(crate) fn unpinned_for_restore(&self, key: &Key) -> Result<(), String> {
+        if !self.pins_supported {
+            return Err("WinGet pin checks unavailable".into());
+        }
+        let id = key.id()?;
+        execute::unpinned(pins(&self.query(&["pin", "list"], &id, &[])?, &id))
+    }
     pub fn lookup(&self, id: &str, major: u32, installed: Option<&str>) -> Result<Offer, String> {
         if family(id, major).is_none() {
             return Err("Unsupported WinGet JDK family".into());

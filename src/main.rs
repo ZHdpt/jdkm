@@ -54,6 +54,10 @@ enum Command {
     },
     /// Explain management, requirements and package options for a major.
     Explain { major: u32 },
+    /// Relinquish management without uninstalling the product.
+    Release(workflow::reconcile::Decision),
+    /// Restore a confirmed missing installation from the same vendor and major.
+    Restore(workflow::reconcile::Target),
     /// Manage opt-in Windows Task Scheduler maintenance for this account.
     Schedule {
         #[command(subcommand)]
@@ -104,6 +108,8 @@ impl Command {
         match self {
             Self::Config { command } => command.name(),
             Self::Explain { .. } => "explain",
+            Self::Release(_) => "release",
+            Self::Restore(_) => "restore",
             Self::Schedule { command } => command.name(),
             Self::History { .. } => "history",
             Self::Setup { .. } => "setup",
@@ -183,6 +189,8 @@ fn report(command: &Command, s: &Snapshot) -> serde_json::Result<Value> {
             Command::Preview(_)
             | Command::Config { .. }
             | Command::Explain { .. }
+            | Command::Release(_)
+            | Command::Restore(_)
             | Command::Default(_)
             | Command::Setup { .. }
             | Command::History { .. }
@@ -386,6 +394,9 @@ fn run(mut cli: Cli) -> Result<u8, (u8, String)> {
         return workflow::run(&cli, config, workflow::Local::Setup);
     }
     let command = cli.command.take().unwrap_or(Command::List);
+    if let Some(outcome) = workflow::reconcile::intercept(&cli, &config, &command) {
+        return outcome;
+    }
     if matches!(&command, Command::Preview(req) if req.save()) && cli.config.is_some() {
         return Err((2, "--save requires the default machine profile".into()));
     }

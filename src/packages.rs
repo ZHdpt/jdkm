@@ -18,7 +18,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 mod maintenance;
+mod restore;
 mod retire;
+pub use restore::restore;
 pub use retire::Retirement;
 
 /// Recheck the original approval immediately before each new mutation.
@@ -249,6 +251,9 @@ fn reconcile(
     if !e.verifies(j)? {
         return Err("Installed MSI or runtime does not match the approved offer".into());
     }
+    if let (Some(code), None) = (prior, &e.installed) {
+        restore::verify_result(old, h, e, code, j)?;
+    }
     let change = Change {
         key: e.key.clone(),
         previous_code: prior.map(str::to_owned),
@@ -339,7 +344,9 @@ fn post_install(
 }
 
 pub fn pending(store: &Store) -> Checked<bool> {
-    Ok(journal(store).try_exists().map_err(|e| e.to_string())? || retire::pending(store)?)
+    Ok(journal(store).try_exists().map_err(|e| e.to_string())?
+        || retire::pending(store)?
+        || crate::release::pending(store)?)
 }
 
 /// After interruption, settle a verified product or retain an explicit hold.
@@ -368,7 +375,16 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
         ),
         Stage::Rejected => {
             let registration = target(&scan, &op.offer.key)?.and_then(|j| j.registration.as_ref());
-            if op.prior.as_deref() != registration.map(|p| p.product_code.as_str())
+            if let (Some(prior), None) = (&op.prior, &op.offer.installed) {
+                // A restore starts from an absent product with a retained
+                // ownership binding. A rejected attempt must leave it absent.
+                let view = store.read()?;
+                let r = Records::decode(&view)?;
+                if view.revision != op.base || registration.is_some()
+                    || !r.missing(c, &h, &r.observe(c, &h)).iter().any(|p| p.key == op.offer.key && p.code == *prior) {
+                    return Err("Failed restoration changed product evidence. Inspect the installation before repair.".into());
+                }
+            } else if op.prior.as_deref() != registration.map(|p| p.product_code.as_str())
                 || op.offer.installed.as_deref() != registration.map(|p| p.version.as_str())
             {
                 return Err(
@@ -383,6 +399,31 @@ pub fn recover(store: &Store, writer: &Writer<'_>, c: &Config) -> Checked<()> {
     post_install(store, writer, c, &mut op, &Support::default()).map(|_| ())
 }
 
+fn installation_alias(c: &Config, h: &Host, k: &Key) -> Checked<PathBuf> {
+    let root = crate::inventory::roots(&h.program_files)
+        .into_iter()
+        .find(|(v, _)| *v == k.vendor)
+        .ok_or("Unknown vendor root")?
+        .1;
+    let parent = root.join(&c.links.vendor_directory);
+    #[cfg(windows)]
+    platform::guard(&parent)?;
+    let alias = parent.join(
+        c.links
+            .major_pattern
+            .replace("{major}", &k.major.to_string()),
+    );
+    if k.vendor == "oracle"
+        && !same_path(
+            &alias,
+            &root.join("latest").join(format!("jdk-{}", k.major)),
+        )
+    {
+        return Err("Oracle requires the standard installer junction".into());
+    }
+    Ok(alias)
+}
+
 fn apply_one(
     store: &Store,
     writer: &Writer<'_>,
@@ -393,7 +434,6 @@ fn apply_one(
     authority: &Authority<'_>,
 ) -> Result<Change, (u8, String)> {
     let hold = |reason: String| (3, reason);
-    let failed = |reason: String| (4, reason);
     let view = store.read().map_err(hold)?;
     let records = Records::decode(&view).map_err(hold)?;
     let h = host::capture().map_err(hold)?;
@@ -406,16 +446,7 @@ fn apply_one(
         in_use::ensure_idle(&j.home).map_err(hold)?;
     }
     if prior.is_none() {
-        let root = crate::inventory::roots(&h.program_files)
-            .into_iter()
-            .find(|(v, _)| *v == e.key.vendor)
-            .ok_or_else(|| hold("Unknown vendor root".into()))?
-            .1;
-        let alias = root.join(&c.links.vendor_directory).join(
-            c.links
-                .major_pattern
-                .replace("{major}", &e.key.major.to_string()),
-        );
+        let alias = installation_alias(c, &h, &e.key).map_err(hold)?;
         if !matches!(alias.symlink_metadata(),Err(err) if err.kind()==std::io::ErrorKind::NotFound)
         {
             return Err(hold(format!(
@@ -424,7 +455,7 @@ fn apply_one(
             )));
         }
     }
-    let mut op = Pending {
+    let op = Pending {
         started_at: now(),
         sid: store.sid.clone(),
         base: view.revision,
@@ -434,14 +465,35 @@ fn apply_one(
         environment: integrations::capture_environment().map_err(hold)?,
         observed_code: None,
     };
-    let action = if op.prior.is_some() {
-        PackageOperation::Upgrade(e.clone())
+    launch(store, writer, c, winget, op, support, authority.check)
+}
+
+/// An absent product can still have prior ownership during restoration.
+/// Dispatch by the verified installation evidence, preserving the previous
+/// code separately for journal recovery and exact ownership rebinding.
+fn operation(offer: &Evidence) -> PackageOperation {
+    if offer.installed.is_some() {
+        PackageOperation::Upgrade(offer.clone())
     } else {
-        PackageOperation::Install(e.clone())
-    };
-    (authority.check)().map_err(hold)?;
+        PackageOperation::Install(offer.clone())
+    }
+}
+
+fn launch(
+    store: &Store,
+    writer: &Writer<'_>,
+    c: &Config,
+    winget: &Winget,
+    mut op: Pending,
+    support: &Support,
+    check: &dyn Fn() -> Checked<()>,
+) -> Result<Change, (u8, String)> {
+    let hold = |reason: String| (3, reason);
+    let failed = |reason: String| (4, reason);
+    let action = operation(&op.offer);
+    check().map_err(hold)?;
     store::save(&journal(store), &op).map_err(failed)?;
-    let outcome = match winget.change_authorized(&action, authority.check) {
+    let outcome = match winget.change_authorized(&action, check) {
         Ok(outcome) => outcome,
         Err(reason) => {
             clear(store).map_err(failed)?;

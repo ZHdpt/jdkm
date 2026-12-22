@@ -47,6 +47,18 @@ fn collect(
         enrolled: track,
     };
     let mut plan = planner.evaluate(intent, &scope);
+    if matches!(
+        intent,
+        Intent::Install { .. } | Intent::Update | Intent::Maintain
+    ) && s
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "ownership.package_conflict")
+    {
+        plan.projected_default = None;
+        plan.actions.clear();
+        plan.blockers.push("An owned installation changed or is missing. Inspect doctor --offline. For confirmed absence, review restore or release before package work.".into());
+    }
     if !matches!(intent, Intent::Search { .. }) {
         plan.warnings.extend(
             s.diagnostics
@@ -71,6 +83,35 @@ fn collect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_owned_lts_cannot_look_like_a_clean_install_slot() {
+        let (mut c, mut s) = crate::retention::tests::sample(&[21]);
+        c.policy.feature_major = None;
+        c.policy.ensure_lts = vec![21];
+        s.jdks.clear();
+        s.diagnostics.push(crate::Diagnostic::warning(
+            "ownership.package_conflict",
+            "Missing JDK 21",
+        ));
+        for i in [
+            Intent::Update,
+            Intent::Maintain,
+            Intent::Install {
+                major: 21,
+                vendor: None,
+            },
+        ] {
+            let p = collect(&c, &s, None, &i, true, || 1, |_, _| panic!("offline"));
+            assert!(p.plan.actions.is_empty());
+            assert!(
+                p.plan
+                    .blockers
+                    .iter()
+                    .any(|b| b.contains("restore or release"))
+            );
+        }
+    }
 
     #[test]
     fn local_and_unenrolled_requests_cannot_discover_unrequested_versions() {

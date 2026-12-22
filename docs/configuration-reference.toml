@@ -1,4 +1,4 @@
-# zhdpt jdkm 1.0.0-rc.2 | Schema 1 | Reference, not an inventory
+# zhdpt jdkm 1.0.0-rc.3 | Schema 1 | Configuration reference
 # See configuration.md for command behavior, ownership and missing JDKs.
 # Active lines reproduce the built-in defaults. Optional examples are commented.
 # A missing profile already gives these defaults. You can keep just the sections
@@ -29,6 +29,9 @@ ensure_lts = []                     # Example [17, 21] requests LTS majors durin
 # feature_major = 27                # Optional start for one moving feature track
 # feature_vendor = "oracle"         # Optional initial vendor, after a per-major override
 retirement = "explicit"              # Or "never" to prohibit retirement
+
+[reconciliation]
+missing = "prompt"                  # RC3. Or "defer" or "restore" for required products
 
 [retention]
 eol_non_lts_days = 7                # Whole 24-hour days after both EOL and verified succession

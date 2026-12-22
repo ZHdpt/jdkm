@@ -282,23 +282,30 @@ fn execute(ctx: &Context<'_>, e: &Enrollment, nonce: &str) -> ResultCode {
         None
     };
     let records = initialized(ctx)?;
-    let outcome = match &writer {
-        Some(_)
-            if zhdpt_jdkm::repair::pending(&ctx.store).map_err(blocked)?
-                || packages::pending(&ctx.store).map_err(blocked)? =>
-        {
+    let authority = Authority {
+        check: &check,
+        retirement: scope.retirement(&ctx.profile),
+    };
+    let can_restore = matches!(scope, Scope::Maintain | Scope::Full);
+    let pending = zhdpt_jdkm::repair::pending(&ctx.store).map_err(blocked)?
+        || packages::pending(&ctx.store).map_err(blocked)?;
+    let recovery = if can_restore && !pending {
+        super::reconcile::scheduled(ctx, &records, writer.as_ref(), &authority).transpose()
+    } else {
+        None
+    };
+    let outcome = match (&writer, recovery) {
+        _ if pending => {
             Err("Recovery required. Review repair before scheduling further work.".into())
         }
-        Some(lock) if scope != Scope::Check => packages::apply(
+        (_, Some(result)) => result,
+        (Some(lock), None) if scope != Scope::Check => packages::apply(
             &ctx.store,
             lock,
             &ctx.profile,
             &intent,
             records.machine.track.as_ref(),
-            &Authority {
-                check: &check,
-                retirement: scope.retirement(&ctx.profile),
-            },
+            &authority,
         ),
         _ => preview(ctx, &intent).map(|plan| Report {
             exit_code: if plan.blockers.is_empty() { 0 } else { 3 },

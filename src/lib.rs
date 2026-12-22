@@ -21,6 +21,7 @@ pub mod plan;
 pub mod platform;
 pub mod policy;
 pub mod profile;
+pub mod release;
 pub mod repair;
 pub mod requirement;
 pub mod retention;
